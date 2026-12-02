@@ -5,6 +5,13 @@ Every push to `main` that passes CI builds the Windows installer on GitHub Actio
 When the `version` in the root `Cargo.toml` hasn't been released yet, it's also published as
 GitHub Release `v<version>`. **To release, bump the version.** Every other push is a test build.
 
+**The in-app updater depends on this release layout** (`crates/app/src/update.rs`): it reads
+`releases/latest`, compares `tag_name` (`v<version>`) with its own version, and downloads the
+asset named `OpenPresenter-Setup-*.exe` together with `<that name>.sha256`. A release with no
+checksum file is not offered for in-app install. Don't rename the assets, and keep other
+releases (like `deps-libmpv-…`) marked not-latest. The installer runs with `/SILENT` and
+reopens the program via the `WizardSilent` entry in `packaging/openpresenter.iss`.
+
 Signing uses **Azure Artifact Signing** (formerly Trusted Signing). It signs `openpresenter.exe`,
 `pp6tool.exe`, `libmpv-2.dll`, the installer and the uninstaller. Microsoft's certificates are
 trusted by Windows, so Smart App Control and SmartScreen accept the files. Signing is off until

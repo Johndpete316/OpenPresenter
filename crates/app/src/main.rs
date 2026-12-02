@@ -22,6 +22,8 @@ mod theme;
 mod thumbs;
 mod timers;
 mod ui;
+mod update;
+mod update_ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -154,6 +156,7 @@ pub enum UserEvent {
     MediaEnded(PathBuf),
     /// Background video position and length in seconds (`None` = nothing playing).
     MediaProgress(Option<(f64, f64)>),
+    Update(update::Msg),
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
@@ -703,6 +706,10 @@ impl App {
             return;
         }
         self.audio_listed = true;
+        // Also once at launch, now that start-up is done: the update check.
+        if self.settings.updates.check_on_start {
+            self.start_update_check(false);
+        }
         let audio_proxy = self.proxy.clone();
         let started = Instant::now();
         let spawned = std::thread::Builder::new()
@@ -715,6 +722,152 @@ impl App {
         if let Err(e) = spawned {
             tracing::error!(error = %e, "couldn't start listing audio devices");
         }
+    }
+
+    /// Ask GitHub for a newer release on a worker thread (`manual`: the operator asked,
+    /// so the answer is shown even when there's nothing new).
+    fn start_update_check(&mut self, manual: bool) {
+        use update_ui::Status;
+        if matches!(
+            self.ui.update.status,
+            Status::Checking | Status::Downloading { .. }
+        ) {
+            return;
+        }
+        self.ui.update.status = Status::Checking;
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let result = update::check();
+                let _ =
+                    proxy.send_event(UserEvent::Update(update::Msg::Checked { result, manual }));
+            });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "couldn't start the update check");
+            self.ui.update.status = Status::Idle;
+        }
+    }
+
+    fn start_update_download(&mut self) {
+        use update_ui::Status;
+        if matches!(self.ui.update.status, Status::Downloading { .. }) {
+            return;
+        }
+        let Some(release) = self.ui.update.release().cloned() else {
+            return;
+        };
+        tracing::info!(version = %release.version, "downloading update");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.ui.update.cancel = Some(cancel.clone());
+        self.ui.update.dialog_open = true;
+        self.ui.update.status = Status::Downloading {
+            total: release.installer_size,
+            release: release.clone(),
+            done: 0,
+        };
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                let mut last = 0u64;
+                let r = update::download(&release, &cancel, |done, total| {
+                    // About every 1 % (or 1 MB): enough for a smooth bar.
+                    if done - last >= (total / 100).max(1 << 20) || done == total {
+                        last = done;
+                        let _ = proxy
+                            .send_event(UserEvent::Update(update::Msg::Progress { done, total }));
+                    }
+                });
+                let _ = proxy.send_event(UserEvent::Update(update::Msg::Downloaded(r)));
+            });
+        if let Err(e) = spawned {
+            self.ui.update.status = Status::Failed {
+                message: format!("Couldn't start the download ({e})."),
+                release: self.ui.update.release().cloned(),
+            };
+        }
+    }
+
+    fn on_update(&mut self, el: &ActiveEventLoop, m: update::Msg) {
+        use update_ui::Status;
+        let st = &mut self.ui.update;
+        match m {
+            update::Msg::Checked { result, manual } => match result {
+                Ok(Some(r)) => {
+                    tracing::info!(version = %r.version, current = VERSION, "update available");
+                    st.status = Status::Available(r);
+                }
+                Ok(None) => {
+                    tracing::info!(current = VERSION, "up to date");
+                    st.status = if manual {
+                        Status::UpToDate
+                    } else {
+                        Status::Idle
+                    };
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "update check failed");
+                    // At start-up (maybe offline) it isn't worth interrupting anyone.
+                    st.status = if manual {
+                        Status::Failed {
+                            message: e,
+                            release: None,
+                        }
+                    } else {
+                        Status::Idle
+                    };
+                }
+            },
+            update::Msg::Progress { done, total } => {
+                if let Status::Downloading {
+                    done: d, total: t, ..
+                } = &mut st.status
+                {
+                    (*d, *t) = (done, total);
+                }
+            }
+            update::Msg::Downloaded(r) => {
+                st.cancel = None;
+                let release = st.release().cloned();
+                match r {
+                    Ok(path) => {
+                        // Unsaved edits get their chance before the program closes.
+                        if !self.confirm_unsaved() {
+                            self.ui.update.status = Status::Failed {
+                                message: "The update is downloaded but wasn't installed.                                           Click Try again when you're ready."
+                                    .into(),
+                                release,
+                            };
+                        } else {
+                            match update::launch(&path) {
+                                Ok(()) => {
+                                    tracing::info!(installer = %path.display(), "installer started; closing for the update");
+                                    self.quit(el);
+                                    return;
+                                }
+                                Err(e) => {
+                                    tracing::error!(error = %e, "couldn't start the installer");
+                                    self.ui.update.status = Status::Failed {
+                                        message: e,
+                                        release,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "update download failed");
+                        st.status = Status::Failed {
+                            message: e,
+                            release,
+                        };
+                    }
+                }
+                self.ui.update.dialog_open = true;
+            }
+        }
+        self.request_redraw();
     }
 
     fn request_redraw(&self) {
@@ -1006,6 +1159,20 @@ impl App {
                     self.save_settings();
                 }
             }
+            UiAction::CheckForUpdates => {
+                self.ui.update.dialog_open = true;
+                self.start_update_check(true);
+            }
+            UiAction::DownloadUpdate => self.start_update_download(),
+            UiAction::CancelUpdate => {
+                if let Some(c) = &self.ui.update.cancel {
+                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            UiAction::SetCheckUpdates(on) => {
+                self.settings.updates.check_on_start = on;
+                self.save_settings();
+            }
             UiAction::SetEsvEnabled(on) => {
                 self.settings.integrations.esv.enabled = on;
                 self.save_settings();
@@ -1248,6 +1415,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::MediaEnded(p) => self.send(Command::MediaEnded(p)),
+            UserEvent::Update(m) => self.on_update(el, m),
             UserEvent::MediaProgress(p) => {
                 if self.ui.media_progress != p {
                     self.ui.media_progress = p;

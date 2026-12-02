@@ -27,6 +27,23 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub view: ViewSettings,
     pub integrations: IntegrationSettings,
+    pub updates: UpdateSettings,
+}
+
+/// Updates from GitHub Releases (Settings → General).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Ask GitHub for a newer release once each time the program starts.
+    pub check_on_start: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        UpdateSettings {
+            check_on_start: true,
+        }
+    }
 }
 
 /// Optional connections to outside services (Settings → Integrations).

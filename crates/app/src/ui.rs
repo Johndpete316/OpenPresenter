@@ -40,6 +40,12 @@ const TOAST_FOR: Duration = Duration::from_secs(8);
 /// Things the UI asks the app to do after the frame.
 pub enum UiAction {
     Core(Command),
+    /// Ask GitHub for a newer release (the operator asked).
+    CheckForUpdates,
+    /// Download the offered update; it installs when it's verified.
+    DownloadUpdate,
+    CancelUpdate,
+    SetCheckUpdates(bool),
     AddLibraryFolder,
     AddMediaFolder,
     /// Pick a playlist file and copy it in.
@@ -113,6 +119,7 @@ pub struct UiState {
     /// Video/Image tile thumbnails (`None` if the worker couldn't start).
     pub media_thumbs: Option<crate::media_thumbs::MediaThumbs>,
     pub app_notices: Vec<String>,
+    pub update: crate::update_ui::UpdateUi,
     pub audio_devices: Vec<media::AudioDevice>,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
@@ -338,6 +345,7 @@ pub fn draw(
         st.app_notice_at = Some(Instant::now());
     }
     toolbar(ui, st, show, settings, &mut actions);
+    crate::update_ui::dialog(ui.ctx(), st, show, &mut actions);
     st.edit.fit_min_size = settings.editor.fit_min_size;
     st.edit
         .default_font
@@ -682,6 +690,7 @@ fn toolbar(
                     if out.clicked() {
                         actions.push(UiAction::Core(Command::OutputEnable(!on)));
                     }
+                    crate::update_ui::toolbar_button(ui, st);
                     let problems = st.unseen_problems(show);
                     if problems > 0 {
                         toolbar_gap(ui);
@@ -2316,6 +2325,8 @@ fn settings_general(
     actions: &mut Vec<UiAction>,
 ) {
     crate::theme::brand_header(ui, crate::VERSION);
+    ui.separator();
+    crate::update_ui::settings_section(ui, st, settings, actions);
     ui.separator();
     ui.heading("Output");
     let mut on = show.output_enabled;

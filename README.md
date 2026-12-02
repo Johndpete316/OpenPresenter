@@ -81,6 +81,10 @@ anything.
 - **Saves are safe**: every save is atomic and keeps the previous version as a backup.
 - **Crash reports**: problems show as plain-English messages. A fault in a background task
   (remote, thumbnails, a bad file) is reported without closing the output.
+- **Updates**: at start-up OpenPresenter asks GitHub for a newer release. If there is one,
+  an **Update** button appears in the toolbar. It downloads the installer, checks it against
+  the release's SHA-256, installs, and reopens OpenPresenter. Nothing downloads until you
+  click it. Turn the check off in Settings → General.
 - **`pp6tool`** checks a whole library: fonts used, files that don't parse, round-trip
   tests, bulk resolution changes and render-to-PNG.
 

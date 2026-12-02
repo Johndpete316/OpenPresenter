@@ -75,3 +75,6 @@ Name: "{autodesktop}\OpenPresenter"; Filename: "{app}\openpresenter.exe"; Workin
 
 [Run]
 Filename: "{app}\openpresenter.exe"; Description: "Start OpenPresenter"; Flags: nowait postinstall skipifsilent
+; Updating from inside OpenPresenter runs this installer with /SILENT: open it again
+; afterwards, as the signed-in user (not as administrator).
+Filename: "{app}\openpresenter.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
