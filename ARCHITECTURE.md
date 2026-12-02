@@ -128,7 +128,7 @@ File loads and saves also catch panics per file, so one bad file can't stop file
 2. **Core.** The core thread's `run` loop blocks on its channel, or until the loop timer's
    deadline when a timed presentation is running (so a busy UI can't delay an
    auto-advance). It applies the command to `ShowState`: moves the live slide (skipping
-   disabled slides, crossing into the next playlist item), updates layers, starts or
+   disabled slides, cueing and then crossing into the next playlist item), updates layers, starts or
    stops loops, queues loads and saves on `core-io`. Then it publishes: every subscriber
    gets an `Arc<ShowState>`, cheap to clone because the big parts (documents, playlists)
    are `Arc`s inside.

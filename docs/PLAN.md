@@ -135,6 +135,7 @@ ProPresenter-Replacement/   # repo folder (the program is OpenPresenter)
   - The library index cache is JSON, not bincode: `bincode` 3.0.0 is a deprecation release.
   - Key bindings are configured in `settings.toml` (`[keys]`); there's no in-app editor.
   - Next at the last slide moves to the first enabled slide of the **next playlist item**, using its stored arrangement (decided by John, 2026-11-20). It loads first if needed, without blocking. Prev at the first slide stays put. The raster worker and the "Next" preview look ahead into the next item, so the change is instant.
+  - **Cued first (ProPresenter behaviour, 2026-12-01):** the first Next past the last slide only *cues* the next item: it is selected in the playlist and grid, its first slide outlined in blue, and the output keeps the last slide. The next Next puts it live; Prev while cued goes back to the live presentation. Automatic advances (a slide video set to Next) still go straight through. `ShowState::cued`.
   - Triggering a slide brings back cleared text, but a cleared background stays cleared.
   - Relaunch restores the live slide only if the restore file is < 6 h old.
   - Data folders: settings in the per-user config dir; logs, restore file and caches in the per-user data and cache dirs (`directories` crate; `--data-dir` overrides).

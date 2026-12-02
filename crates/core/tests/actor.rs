@@ -351,6 +351,8 @@ fn next_and_prev_stay_inside_the_live_presentations_playlist() {
         s.is_live(&render) && pos(s) == Some(3)
     });
     core.send(Command::Next);
+    wait(&rx, "fonts cued", |s| s.cued.is_some());
+    core.send(Command::Next);
     let s = wait(&rx, "fonts", |s| s.is_live(&fonts));
     assert_eq!(s.playlist_item, Some(r(1, 1)));
     core.send(Command::Prev);
@@ -412,13 +414,40 @@ fn next_past_the_last_slide_moves_to_the_next_playlist_item() {
         position: 5,
     });
     wait(&rx, "song end", |s| pos(s) == Some(5));
+    // Next past the end cues the next item: selected, output unchanged.
+    core.send(Command::Next);
+    let s = wait(&rx, "next item cued", |s| s.cued.is_some());
+    assert!(s.is_live(&song) && pos(&s) == Some(5));
+    assert_eq!(
+        (s.playlist_item, s.selected.as_ref()),
+        (Some(r(0, 1)), Some(&render))
+    );
+    assert_eq!(
+        s.cued.as_ref().map(|c| (c.item, c.back_to)),
+        Some((r(0, 1), Some(r(0, 0))))
+    );
+    assert_eq!(
+        s.next_slide().map(|n| (n.0, n.2)),
+        Some((render.clone(), 0))
+    );
+    // Prev while cued goes back to the live presentation, output unchanged.
+    core.send(Command::Prev);
+    let s = wait(&rx, "cue cancelled", |s| s.cued.is_none());
+    assert!(s.is_live(&song) && pos(&s) == Some(5));
+    assert_eq!(
+        (s.playlist_item, s.selected.as_ref()),
+        (Some(r(0, 0)), Some(&song))
+    );
+    // Cue again; the next Next puts it live.
+    core.send(Command::Next);
+    wait(&rx, "cued again", |s| s.cued.is_some());
     core.send(Command::Next);
     let s = wait(&rx, "next item", |s| s.is_live(&render));
     assert_eq!(
         (pos(&s), s.playlist_item, s.selected.as_ref()),
         (Some(0), Some(r(0, 1)), Some(&render))
     );
-    assert!(s.text_visible);
+    assert!(s.text_visible && s.cued.is_none());
 
     // Prev on the first slide goes back to the previous item's last enabled slide.
     core.send(Command::Prev);
@@ -445,6 +474,7 @@ fn next_past_the_last_slide_moves_to_the_next_playlist_item() {
         pos(s) == Some(3) && s.is_live(&render)
     });
     core.send(Command::Next);
+    core.send(Command::Next);
     let s = wait(&rx, "third item", |s| s.is_live(&fonts));
     assert_eq!((pos(&s), s.playlist_item), (Some(0), Some(r(0, 2))));
 
@@ -457,7 +487,24 @@ fn next_past_the_last_slide_moves_to_the_next_playlist_item() {
     core.send(Command::Next);
     core.send(Command::ClearText); // marker
     let s = wait(&rx, "end of playlist", |s| !s.text_visible);
-    assert!(s.is_live(&fonts) && pos(&s) == Some(1));
+    assert!(s.is_live(&fonts) && pos(&s) == Some(1) && s.cued.is_none());
+
+    // Clicking a slide while an item is cued just goes live there; the cue is dropped.
+    core.send(Command::GoTo {
+        presentation: song.clone(),
+        position: 5,
+    });
+    wait(&rx, "song end again", |s| {
+        s.is_live(&song) && pos(s) == Some(5)
+    });
+    core.send(Command::Next);
+    wait(&rx, "cued", |s| s.cued.is_some());
+    core.send(Command::GoTo {
+        presentation: fonts.clone(),
+        position: 0,
+    });
+    let s = wait(&rx, "fonts live", |s| s.is_live(&fonts));
+    assert!(s.cued.is_none());
 }
 
 #[test]
@@ -480,6 +527,7 @@ fn next_item_uses_its_stored_arrangement() {
         position: 3,
     });
     wait(&rx, "render end", |s| pos(s) == Some(3));
+    core.send(Command::Next);
     core.send(Command::Next);
     let s = wait(&rx, "song live", |s| s.is_live(&song));
     let live = s.live.as_ref().unwrap();

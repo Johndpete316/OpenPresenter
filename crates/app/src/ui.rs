@@ -1806,6 +1806,13 @@ fn presentation(
 
     let order: Vec<SlideRef> = opcore::slide_order(&doc, arrangement.as_deref());
     let live = show.live.as_ref().filter(|l| l.path == path);
+    // Next went past the end of the live presentation onto this one: its first slide
+    // is what the next Next shows.
+    let cued_pos = show
+        .cued
+        .as_ref()
+        .filter(|c| c.path == path && live.is_none())
+        .and_then(|_| opcore::next_enabled(&order, None));
     let tile_w = st.tile_width();
     let img_h = (tile_w * doc.canvas.height as f32 / doc.canvas.width as f32).round();
     egui::ScrollArea::vertical()
@@ -1861,6 +1868,7 @@ fn presentation(
                             &label,
                             color32(group.color),
                             is_live,
+                            cued_pos == Some(pos),
                             r.enabled,
                             poster.as_ref().map(|(t, f)| (t, *f)),
                             badge,
@@ -1885,7 +1893,8 @@ fn presentation(
 }
 
 /// A slide tile: the thumbnail with a label bar in the group colour under it. A video
-/// slide shows the video's `poster` under the slide and a `badge`.
+/// slide shows the video's `poster` under the slide and a `badge`. `cued`: the slide
+/// the next Next puts live (outlined in the selection colour).
 #[allow(clippy::too_many_arguments)]
 fn slide_tile(
     ui: &mut egui::Ui,
@@ -1894,6 +1903,7 @@ fn slide_tile(
     label: &str,
     group: Color32,
     live: bool,
+    cued: bool,
     enabled: bool,
     poster: Option<(&TextureHandle, doc::Fit)>,
     badge: Option<&str>,
@@ -1957,6 +1967,8 @@ fn slide_tile(
     }
     let stroke = if live {
         Stroke::new(3.0, color::LIVE)
+    } else if cued {
+        Stroke::new(3.0, color::ACCENT)
     } else if resp.hovered() {
         Stroke::new(2.0, Color32::from_gray(200))
     } else {

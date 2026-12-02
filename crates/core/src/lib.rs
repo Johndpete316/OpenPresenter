@@ -23,7 +23,7 @@ pub use settings::{
     EditorSettings, EsvSettings, GroupColor, IntegrationSettings, KeyBindings, MediaScaling,
     OutputSettings, Resolution, Settings, SettingsError, SlideScaling, WebSettings,
 };
-pub use state::{Editing, Live, LoopState, MediaCue, Notice, NoticeLevel, ShowState};
+pub use state::{Cued, Editing, Live, LoopState, MediaCue, Notice, NoticeLevel, ShowState};
 
 /// Write a file atomically: temp file in the same folder, flush to disk, rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

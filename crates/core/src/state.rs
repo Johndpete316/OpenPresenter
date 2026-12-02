@@ -111,6 +111,20 @@ pub struct ShowState {
     /// Presentations whose editor copy differs from what's saved.
     pub unsaved: Arc<std::collections::HashSet<PathBuf>>,
     pub looping: Option<LoopState>,
+    /// The playlist item Next will put live (see [`Cued`]).
+    pub cued: Option<Cued>,
+}
+
+/// Next past the live presentation's last slide moves the operator onto the next
+/// playlist item without changing the output, as ProPresenter does: that item is
+/// selected and its first slide shown as next. The following Next puts it live; Prev
+/// goes back to the live presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cued {
+    pub item: crate::ItemRef,
+    pub path: PathBuf,
+    /// The live presentation's playlist item, restored by Prev.
+    pub back_to: Option<crate::ItemRef>,
 }
 
 impl Default for ShowState {
@@ -139,6 +153,7 @@ impl Default for ShowState {
             editing: Arc::default(),
             unsaved: Arc::default(),
             looping: None,
+            cued: None,
         }
     }
 }
@@ -171,18 +186,22 @@ impl ShowState {
     }
 
     /// What Next would show: the next enabled slide of the live presentation, or the
-    /// first enabled slide of the next playlist item when the live one is at its end
-    /// (only if that presentation is loaded). Returns `(path, doc, position, flat)`.
+    /// first enabled slide of the next playlist item when the live one is at its end or
+    /// that item is cued (only if that presentation is loaded). Returns `(path, doc, position, flat)`.
     pub fn next_slide(&self) -> Option<(PathBuf, Arc<Document>, usize, usize)> {
         let l = self.live.as_ref()?;
-        if let Some(n) = crate::order::next_enabled(&l.order, l.position) {
-            return Some((l.path.clone(), l.doc.clone(), n, l.order[n].flat));
-        }
-        let at = self.playlist_ref_of(&l.path)?;
-        let next = self.playlists[at.playlist]
-            .playlist
-            .items
-            .get(at.item + 1)?;
+        let next = if let Some(c) = &self.cued {
+            self.item(c.item).filter(|it| it.path == c.path)?
+        } else {
+            if let Some(n) = crate::order::next_enabled(&l.order, l.position) {
+                return Some((l.path.clone(), l.doc.clone(), n, l.order[n].flat));
+            }
+            let at = self.playlist_ref_of(&l.path)?;
+            self.playlists[at.playlist]
+                .playlist
+                .items
+                .get(at.item + 1)?
+        };
         let doc = self.docs.get(&next.path)?.clone();
         let arrangement = next
             .arrangement

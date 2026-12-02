@@ -419,6 +419,10 @@ impl Core {
                 | Command::PlaylistRemove(_)
                 | Command::PlaylistMove { .. }
         );
+        if playlist_edit || matches!(cmd, Command::PresentationMoved { .. }) {
+            // Item indices may have shifted: the cue no longer points anywhere certain.
+            self.s.cued = None;
+        }
         self.command_inner(cmd, at);
         if playlist_edit {
             for p in self.s.playlists.iter() {
@@ -441,8 +445,8 @@ impl Core {
 
     fn command_inner(&mut self, cmd: Command, at: Instant) {
         match cmd {
-            Command::Next => self.step(true, at),
-            Command::Prev => self.step(false, at),
+            Command::Next => self.step(true, at, true),
+            Command::Prev => self.step(false, at, true),
             // Clears are one-shot actions, not toggled states: Clear Text
             // takes the slide off until the next slide is shown; Clear Background stops
             // the background (choosing one again brings it back).
@@ -522,6 +526,7 @@ impl Core {
                 self.select_arrangement(presentation, arrangement);
             }
             Command::Open(path) => {
+                self.s.cued = None;
                 self.s.selected = Some(path.clone());
                 self.request_load(&path);
             }
@@ -1049,7 +1054,10 @@ impl Core {
         match target {
             Some(t) => {
                 tracing::debug!(position = t, "loop advance");
+                // A cued next item stays cued while the loop runs on.
+                let cued = self.s.cued.take();
                 self.go_live(&live.path, t, Some(Instant::now()));
+                self.s.cued = cued;
             }
             None => self.stop_loop("Loop finished (the last slide doesn't loop back)."),
         }
@@ -1059,6 +1067,7 @@ impl Core {
         let Some(item) = self.s.item(r).cloned() else {
             return;
         };
+        self.s.cued = None;
         self.s.playlist_item = Some(r);
         self.s.selected = Some(item.path.clone());
         if let Some(a) = item.arrangement {
@@ -1166,7 +1175,9 @@ impl Core {
                         .is_some_and(|s| s.uuid == cue.slide)
                 });
                 if still {
-                    self.step(true, at);
+                    // An automatic advance goes straight on: cueing would leave the
+                    // output on a finished video.
+                    self.step(true, at, false);
                 }
             }
         }
@@ -1195,6 +1206,7 @@ impl Core {
         if let Some(at) = at {
             self.s.command_at = Some(at);
         }
+        self.s.cued = None;
         self.s.live = Some(Live {
             path: path.clone(),
             doc,
@@ -1237,8 +1249,24 @@ impl Core {
         }
     }
 
-    fn step(&mut self, forward: bool, at: Instant) {
+    /// Next / Prev. With `cue`, Next past the last slide cues the next playlist item
+    /// instead of putting it live (see [`crate::Cued`]).
+    fn step(&mut self, forward: bool, at: Instant, cue: bool) {
         self.follow_saved();
+        if let Some(c) = self.s.cued.take() {
+            let still_there =
+                self.s.live.is_some() && self.s.item(c.item).is_some_and(|it| it.path == c.path);
+            if still_there {
+                if forward {
+                    self.go_live_on_item(c.item, true, at);
+                } else {
+                    // Back onto the live presentation; the output doesn't change.
+                    self.s.playlist_item = c.back_to;
+                    self.s.selected = self.s.live.as_ref().map(|l| l.path.clone());
+                }
+                return;
+            }
+        }
         if let Some(live) = &self.s.live {
             let target = match (forward, live.position) {
                 (true, pos) => next_enabled(&live.order, pos),
@@ -1249,9 +1277,9 @@ impl Core {
                 let path = live.path.clone();
                 self.go_live(&path, t, Some(at));
             } else {
-                // Past the last slide: the next playlist item's first slide. Before the
-                // first slide: the previous item's last slide.
-                self.adjacent_playlist_item(forward, at);
+                // Past the last slide: the next playlist item (cued, or its first slide
+                // live). Before the first slide: the previous item's last slide.
+                self.adjacent_playlist_item(forward, at, cue && forward);
             }
             return;
         }
@@ -1267,8 +1295,9 @@ impl Core {
 
     /// Go live on the playlist item after the live one (its first enabled slide) or,
     /// with `forward == false`, before it (its last enabled slide). If it isn't loaded
-    /// yet, it goes live as soon as it is (the core never waits).
-    fn adjacent_playlist_item(&mut self, forward: bool, at: Instant) {
+    /// yet, it goes live as soon as it is (the core never waits). With `cue`, the next
+    /// item is only selected and cued; the output stays as it is.
+    fn adjacent_playlist_item(&mut self, forward: bool, at: Instant, cue: bool) {
         let Some(live) = &self.s.live else { return };
         // Only within the live presentation's own playlist.
         let current = self.s.playlist_ref_of(&live.path);
@@ -1320,6 +1349,26 @@ impl Core {
         let index = ItemRef {
             playlist: pl,
             item: index,
+        };
+        if cue {
+            let back_to = current;
+            self.select_item(index);
+            tracing::debug!(item = ?index, "next playlist item cued");
+            self.s.cued = Some(crate::Cued {
+                item: index,
+                path: next.path,
+                back_to,
+            });
+            return;
+        }
+        self.go_live_on_item(index, forward, at);
+    }
+
+    /// Put a playlist item live: its first enabled slide, or with `forward == false` its
+    /// last. Waits for it to load if it isn't yet.
+    fn go_live_on_item(&mut self, index: ItemRef, forward: bool, at: Instant) {
+        let Some(next) = self.s.item(index).cloned() else {
+            return;
         };
         if let Some(a) = &next.arrangement {
             Arc::make_mut(&mut self.s.arrangements).insert(next.path.clone(), Some(a.clone()));
