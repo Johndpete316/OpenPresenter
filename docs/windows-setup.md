@@ -37,6 +37,12 @@ library folders again in **Settings → Folders**. Your `.pro6` files aren't tou
    **Updating = running a newer installer**: it replaces the old version in place and offers
    to close OpenPresenter if it's running. Uninstalling or upgrading never touches settings, playlists
    or logs. Silent install: `OpenPresenter-Setup-….exe /VERYSILENT /SUPPRESSMSGBOXES`.
+   **From 0.11.0 it updates itself**: when a newer release is on GitHub, an **Update** button
+   appears in the toolbar at start-up. It downloads and checks the installer, closes
+   OpenPresenter, installs, and opens it again (about a minute; the projector goes dark
+   meanwhile, so not during a service). Windows asks for administrator approval; until
+   signing is set up, that prompt says *Unknown publisher*. 0.10.0 and older don't have the
+   button: install 0.11.0 by hand once.
 2. The installer isn't code-signed yet. With SmartScreen: *More info → Run anyway*. With
    **Smart App Control on, unsigned apps can't run at all** (see Code signing in PLAN.md).
 3. Install every font the slides use. Find them with:
