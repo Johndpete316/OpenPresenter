@@ -235,7 +235,7 @@ impl UiState {
         doc: &Arc<doc::Document>,
         flat: usize,
     ) -> (ThumbKey, Option<&Result<TextureHandle, String>>) {
-        self.thumb_with(tx, doc, flat, false)
+        self.thumb_with(tx, doc, flat, false, false)
     }
 
     fn thumb(
@@ -244,7 +244,18 @@ impl UiState {
         doc: &Arc<doc::Document>,
         flat: usize,
     ) -> (ThumbKey, Option<&Result<TextureHandle, String>>) {
-        self.thumb_with(tx, doc, flat, true)
+        self.thumb_with(tx, doc, flat, true, false)
+    }
+
+    /// The preview's thumbnail: see-through where the slide draws no colour, so the
+    /// background media painted under it shows as it does on the output.
+    fn thumb_see_through(
+        &mut self,
+        tx: &Sender<ThumbRequest>,
+        doc: &Arc<doc::Document>,
+        flat: usize,
+    ) -> (ThumbKey, Option<&Result<TextureHandle, String>>) {
+        self.thumb_with(tx, doc, flat, true, true)
     }
 
     /// A thumbnail of the saved file (`disk`) or of the editor copy.
@@ -255,7 +266,7 @@ impl UiState {
         flat: usize,
         disk: bool,
     ) -> (ThumbKey, Option<&Result<TextureHandle, String>>) {
-        self.thumb_with(tx, doc, flat, disk)
+        self.thumb_with(tx, doc, flat, disk, false)
     }
 
     fn thumb_with(
@@ -264,6 +275,7 @@ impl UiState {
         doc: &Arc<doc::Document>,
         flat: usize,
         disk: bool,
+        see_through: bool,
     ) -> (ThumbKey, Option<&Result<TextureHandle, String>>) {
         let width = THUMB_W;
         let height = (width as f32 * doc.canvas.height as f32 / doc.canvas.width as f32)
@@ -275,6 +287,7 @@ impl UiState {
             width,
             height,
             disk,
+            see_through,
         };
         if !self.requested.contains(&key) {
             self.requested.insert(key);
@@ -888,7 +901,7 @@ fn preview(
     }
     match &show.live {
         Some(l) if show.text_visible => {
-            let (_, tex) = st.thumb(thumbs, &l.doc, l.slide.flat);
+            let (_, tex) = st.thumb_see_through(thumbs, &l.doc, l.slide.flat);
             match tex {
                 Some(Ok(t)) => {
                     let t = t.clone();
@@ -908,7 +921,7 @@ fn preview(
             }
             // Have the likely next slide's thumbnail ready too.
             if let Some((_, doc, _, flat)) = show.next_slide() {
-                let _ = st.thumb(thumbs, &doc, flat);
+                let _ = st.thumb_see_through(thumbs, &doc, flat);
             }
         }
         Some(_) => {}

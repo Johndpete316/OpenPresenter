@@ -88,6 +88,36 @@ impl SlideFrame {
         img
     }
 
+    /// The slide's colour and text over nothing: transparent where the slide draws no
+    /// colour, so background media drawn underneath shows through, as on the output.
+    pub fn see_through(&self) -> image::RgbaImage {
+        let mut img = image::RgbaImage::new(self.width, self.height);
+        // Premultiplied while compositing.
+        if let Some([r, g, b, a]) = self.background {
+            let bg = [mul(r, a), mul(g, a), mul(b, a), a];
+            let c = self.placement.canvas;
+            for y in c.y..c.y + c.height {
+                for x in c.x..c.x + c.width {
+                    img.put_pixel(x, y, image::Rgba(bg));
+                }
+            }
+        }
+        for (px, src) in img.pixels_mut().zip(self.text.as_chunks::<4>().0) {
+            let inv = 255 - src[3];
+            for i in 0..4 {
+                px.0[i] = src[i].saturating_add(mul(px.0[i], inv));
+            }
+            // Back to straight alpha.
+            let a = px.0[3];
+            if a > 0 && a < 255 {
+                for c in &mut px.0[..3] {
+                    *c = ((u32::from(*c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                }
+            }
+        }
+        img
+    }
+
     /// Flatten with layers switched on/off (mirrors Clear Text / Clear Background).
     pub fn composite_layers(&self, background: bool, text: bool) -> image::RgbaImage {
         let mut img =
@@ -121,6 +151,43 @@ pub(crate) fn mul(a: u8, b: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn see_through_is_clear_without_a_slide_colour_and_keeps_text() {
+        let canvas = CanvasSize {
+            width: 4,
+            height: 3,
+        };
+        let mut text = vec![0u8; 4 * 3 * 4];
+        // One white text pixel, and one half-covered (premultiplied) grey one.
+        text[..4].copy_from_slice(&[255, 255, 255, 255]);
+        text[4..8].copy_from_slice(&[64, 64, 64, 128]);
+        let mut f = SlideFrame {
+            width: 4,
+            height: 3,
+            placement: Placement::fit(canvas, 4, 3),
+            background: None,
+            text,
+            warnings: Vec::new(),
+            render_time: Duration::ZERO,
+        };
+        let img = f.see_through();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert_eq!(img.get_pixel(1, 0).0, [128, 128, 128, 128]);
+        assert_eq!(
+            img.get_pixel(3, 2).0[3],
+            0,
+            "no colour: media shows through"
+        );
+        f.background = Some([0, 0, 255, 255]);
+        let img = f.see_through();
+        assert_eq!(
+            img.get_pixel(3, 2).0,
+            [0, 0, 255, 255],
+            "slide colour covers it"
+        );
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    }
 
     #[test]
     fn fit_letterboxes_and_pillarboxes() {

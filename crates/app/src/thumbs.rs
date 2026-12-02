@@ -24,6 +24,8 @@ pub struct ThumbKey {
     pub height: u32,
     /// Disk-cached (saved document) vs rendered fresh (editor copy, with overflow).
     pub disk: bool,
+    /// Transparent where the slide draws no colour (the preview, over background media).
+    pub see_through: bool,
 }
 
 pub struct ThumbRequest {
@@ -90,6 +92,7 @@ fn disk_key(req: &ThumbRequest) -> Option<String> {
         req.key.flat,
         req.key.width,
         req.key.height,
+        req.key.see_through,
     )
         .hash(&mut h);
     Some(format!("{:016x}.png", h.finish()))
@@ -124,6 +127,8 @@ fn thumbnail(
     // A video slide is drawn over its video's poster: keep it see-through.
     let img = if slide.video.is_some() {
         frame.transparent()
+    } else if req.key.see_through {
+        frame.see_through()
     } else {
         frame.composite()
     };
