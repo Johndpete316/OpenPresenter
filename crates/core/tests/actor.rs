@@ -960,15 +960,28 @@ fn stepping_past_a_presentation_outside_the_playlist_stays_put_quietly() {
     wait(&rx, "end", |s| pos(s) == Some(3));
     core.send(Command::Next);
     core.send(Command::Next);
+    core.send(Command::ClearText); // marker: both Nexts have been handled
+    let s = wait(&rx, "marker after Next", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(3),
+        "Next past the end stays on the last slide"
+    );
     core.send(Command::GoTo {
         presentation: render.clone(),
         position: 0,
     });
-    wait(&rx, "start", |s| pos(s) == Some(0));
+    wait(&rx, "start", |s| pos(s) == Some(0) && s.text_visible);
     core.send(Command::Prev);
-    core.send(Command::ClearText); // marker: everything above has been handled
-    let s = wait(&rx, "marker", |s| !s.text_visible);
-    assert_eq!(pos(&s), Some(0));
+    core.send(Command::ClearText); // marker: Prev has been handled
+    let s = wait(&rx, "marker after Prev", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(0),
+        "Prev before the start stays on the first slide"
+    );
     assert!(s.notices.is_empty(), "unexpected notices: {:?}", s.notices);
 }
 
