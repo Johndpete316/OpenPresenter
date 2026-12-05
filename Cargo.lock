@@ -170,6 +170,7 @@ dependencies = [
  "trash",
  "ureq",
  "web",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

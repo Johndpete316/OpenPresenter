@@ -176,6 +176,14 @@ impl OutputWindow {
         } else {
             attrs.with_fullscreen(Some(fullscreen_for(&monitor, resolution)))
         };
+        // The fullscreen output is part of the app, not a second program: keep it off
+        // the Windows taskbar so operators only see one OpenPresenter button. The
+        // --windowed-output development window stays on it so it can be found.
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows as _;
+            attrs = attrs.with_skip_taskbar(windowed.is_none());
+        }
 
         let resolutions = resolutions(&monitor);
         let (window, config) = DisplayBuilder::new()

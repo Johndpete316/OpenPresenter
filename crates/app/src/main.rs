@@ -1,9 +1,12 @@
 //! `openpresenter` — the operator app: egui operator window + output window, both on one
 //! winit event loop; the output's GL runs on its own thread, and the show state
 //! lives in the core actor.
+// No console window on Windows: this is a GUI app (see `console`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod arrangements;
 mod canvas;
+mod console;
 mod crash;
 mod editor;
 mod error;
@@ -254,6 +257,7 @@ fn unix_secs() -> u64 {
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    console::attach_parent();
     let args = Args::parse();
     let paths = paths(args.data_dir.clone());
     let crash = crash::init_logging(paths.logs.clone(), args.verbose);
@@ -298,7 +302,7 @@ fn main() -> ExitCode {
     }) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("Couldn't start: {e}");
+            console::fatal(&format!("Couldn't start: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -306,7 +310,7 @@ fn main() -> ExitCode {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
-            eprintln!("Couldn't connect to the display system: {e}");
+            console::fatal(&format!("Couldn't connect to the display system: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -354,7 +358,7 @@ fn main() -> ExitCode {
     ) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("Couldn't start the slide renderer: {e}");
+            console::fatal(&format!("Couldn't start the slide renderer: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -365,7 +369,7 @@ fn main() -> ExitCode {
         match thumbs::spawn(fonts_rx, Some(paths.thumbs.clone()), proxy.clone()) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("Couldn't start the thumbnail renderer: {e}");
+                console::fatal(&format!("Couldn't start the thumbnail renderer: {e}"));
                 return ExitCode::FAILURE;
             }
         };
@@ -492,7 +496,7 @@ fn main() -> ExitCode {
         exit_code: ExitCode::SUCCESS,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("The display event loop stopped unexpectedly: {e}");
+        console::fatal(&format!("The display event loop stopped unexpectedly: {e}"));
         return ExitCode::FAILURE;
     }
     app.exit_code
