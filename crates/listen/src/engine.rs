@@ -25,8 +25,10 @@ const LEARN_MIN_S: f64 = 6.0;
 const LEARN_MAX_S: f64 = 300.0;
 /// Don't suggest before this share of the reference's length has been heard.
 const MIN_HEARD: f32 = 0.6;
-/// Suggest when the best path is this close to the reference's end (frames).
-const END_FRAMES: usize = 2;
+/// Suggest when the best path is this close to the reference's end (seconds). The
+/// reference ends where the operator advanced, which varies a little from pass to
+/// pass; on the first real recordings some passes stopped 0.2-0.8 s short of it.
+const END_LEAD_S: f64 = 0.5;
 /// Suggestions below this confidence aren't logged at all.
 pub const MIN_CONFIDENCE: f32 = 0.15;
 /// A status line every this-many seconds.
@@ -41,9 +43,51 @@ pub struct LiveSlide {
     /// 1-based position in play order.
     pub position: usize,
     pub total: usize,
+    /// The slide that Next would show, when it's in the same presentation.
+    #[serde(default)]
+    pub next: Option<NextSlide>,
+    /// `next` was reported (recordings from before it was logged don't have it).
+    #[serde(default)]
+    pub next_known: bool,
+    /// The output is frozen or blanked.
+    #[serde(default)]
+    pub held: bool,
+}
+
+/// The next slide in the same presentation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NextSlide {
+    /// 1-based position in play order.
+    pub position: usize,
+    /// It shows some text (a blank slide doesn't).
+    pub has_text: bool,
 }
 
 impl LiveSlide {
+    /// Same slide, whatever its next slide or the output state.
+    pub fn same_slide(&self, other: &LiveSlide) -> bool {
+        self.id == other.id
+            && self.position == other.position
+            && self.title == other.title
+            && self.group == other.group
+            && self.total == other.total
+    }
+
+    /// Where a suggestion from this slide may lead: the next slide of the same
+    /// presentation, and only if it has text. Moving onto a blank slide or into the
+    /// next item is left to the operator (holds, repeats and endings vary).
+    pub fn advance_target(&self) -> Option<usize> {
+        if self.next_known {
+            self.next
+                .as_ref()
+                .filter(|n| n.has_text)
+                .map(|n| n.position)
+        } else {
+            // Older recordings: assume the usual last-verse-then-blank ending.
+            (self.position + 1 < self.total).then_some(self.position + 1)
+        }
+    }
+
     /// "verse" for "Verse 2", "chorus" for "Chorus", "slide" for an unnamed group.
     pub fn kind(&self) -> String {
         let k = self
@@ -73,9 +117,17 @@ pub enum Event {
     },
     Suggest {
         t: f64,
+        #[serde(default)]
+        id: String,
         title: String,
         group: String,
         position: usize,
+        /// The slide it would advance to (1-based).
+        #[serde(default)]
+        to: usize,
+        /// The output was frozen or blanked.
+        #[serde(default)]
+        held: bool,
         confidence: f32,
         progress: f32,
         shift: usize,
@@ -92,6 +144,15 @@ pub enum Event {
         t: f64,
         message: String,
     },
+    /// oplisten asked OpenPresenter to advance (auto mode), or decided not to.
+    Advance {
+        t: f64,
+        title: String,
+        from: usize,
+        to: usize,
+        done: bool,
+        message: String,
+    },
     Stop {
         t: f64,
     },
@@ -105,6 +166,7 @@ impl Event {
             | Event::Suggest { t, .. }
             | Event::Status { t, .. }
             | Event::Note { t, .. }
+            | Event::Advance { t, .. }
             | Event::Stop { t } => *t,
             Event::Segment(s) => s.end,
         }
@@ -398,6 +460,14 @@ impl Engine {
             t,
             slide: slide.clone(),
         });
+        // Same slide, only its next slide or the output state changed: keep following.
+        if let (Some(new), Some(o)) = (&slide, self.open.as_mut())
+            && new.same_slide(&o.slide)
+        {
+            o.slide = new.clone();
+            self.live = slide;
+            return;
+        }
         if let Some(o) = self.open.take() {
             let (ended_by, learnable) = match (&slide, &o.slide) {
                 (None, _) => ("cleared", false),
@@ -474,6 +544,7 @@ impl Engine {
 
     fn frame(&mut self, t: f64, fr: &Frame, events: &mut Vec<Event>) {
         self.level_db = fr.db;
+        let end_frames = (END_LEAD_S * f64::from(self.sample_rate) / HOP as f64).round() as usize;
         let mut status_progress = None;
         let mut status_conf = None;
         if let Some(o) = self.open.as_mut() {
@@ -485,18 +556,23 @@ impl Engine {
                 status_progress = Some(p.progress);
                 status_conf = Some(p.confidence());
                 let heard = p.frames as f32 / len as f32;
-                if o.suggestion.is_none()
+                let target = o.slide.advance_target();
+                if let Some(to) = target
+                    && o.suggestion.is_none()
                     && heard >= MIN_HEARD
-                    && p.index + END_FRAMES + 1 >= len
+                    && p.index + end_frames + 1 >= len
                     && p.confidence() >= MIN_CONFIDENCE
                 {
                     let conf = p.confidence();
                     o.suggestion = Some((t, conf));
                     events.push(Event::Suggest {
                         t,
+                        id: o.slide.id.clone(),
                         title: o.slide.title.clone(),
                         group: o.slide.group.clone(),
                         position: o.slide.position,
+                        to,
+                        held: o.slide.held,
                         confidence: round3(conf),
                         progress: round3(p.progress),
                         shift,
@@ -532,7 +608,38 @@ mod tests {
             group: group.into(),
             position,
             total: 4,
+            next: None,
+            next_known: false,
+            held: false,
         }
+    }
+
+    #[test]
+    fn advance_targets() {
+        let mut s = slide("Verse 1", 1);
+        assert_eq!(s.advance_target(), Some(2), "older logs: not the last two");
+        s.position = 3;
+        assert_eq!(
+            s.advance_target(),
+            None,
+            "older logs: final verse before the blank"
+        );
+        s.next_known = true;
+        assert_eq!(s.advance_target(), None, "next is another item");
+        s.next = Some(NextSlide {
+            position: 4,
+            has_text: false,
+        });
+        assert_eq!(s.advance_target(), None, "next is blank");
+        s.next = Some(NextSlide {
+            position: 5,
+            has_text: true,
+        });
+        assert_eq!(
+            s.advance_target(),
+            Some(5),
+            "skips a disabled slide like Next does"
+        );
     }
 
     #[test]

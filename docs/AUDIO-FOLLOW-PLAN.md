@@ -13,6 +13,7 @@ A separate helper program listens to the piano feed from the mixer (USB audio in
 - Piano is acoustic; the digital mixer can send it direct to the PC, so a clean feed is available.
 - The pianist always starts the hymn. Key change on the last verse happens sometimes, not always.
 - One verse per slide. Goal: advance at the end of each verse or chorus, without needing to know which verse it is. This removes the verse-counting problem from §3.2: each slide is one pass of a part, and the slide's group name says which part.
+- After the first recorded runs (2026-12-05): never suggest moving onto a blank slide (holds and repeats vary); add opt-in auto-advance above 95% confidence. Done in `oplisten` through the phone remote's existing `goto` endpoint, with a re-check of the live slide right before sending. The core compare-and-set `AutoAdvance` (§2.3) is still the right fix for the small remaining race if this moves into the app.
 - First build: a stand-alone program that only listens, records and logs suggestions; John reviews the recordings after the service. Built as `oplisten` ([[oplisten]]): it reads slide changes from the phone remote (read-only), learns each part from its first pass, and follows later passes.
 ## 2. Isolation: the centerpiece
 ### 2.1 Why a separate process, not just a thread

@@ -2360,11 +2360,13 @@ dependencies = [
  "directories",
  "hound",
  "jiff",
+ "opcore",
  "realfft",
  "rtrb",
  "serde",
  "serde_json",
  "ureq",
+ "web",
 ]
 
 [[package]]

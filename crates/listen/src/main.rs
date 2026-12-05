@@ -13,7 +13,7 @@ use listen::capture;
 use listen::dsp::{Decimator, factor_for};
 use listen::engine::{Engine, Event, LiveSlide, Refs};
 use listen::output::{Output, clock};
-use listen::remote::{self, Remote, RemoteError};
+use listen::remote::{self, AdvanceReq, Remote, RemoteError, advance};
 
 #[derive(Parser)]
 #[command(
@@ -61,6 +61,12 @@ struct ListenArgs {
     /// Folder of learned references (default: <out>\references).
     #[arg(long)]
     refs: Option<PathBuf>,
+    /// Advance the slides when a suggestion is at least --threshold confident.
+    #[arg(long)]
+    auto: bool,
+    /// Confidence needed to auto-advance, 0.5-1.
+    #[arg(long, default_value_t = 0.95)]
+    threshold: f32,
 }
 
 #[derive(Args)]
@@ -173,6 +179,19 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     if remote.is_none() {
         println!("Not reading slide changes: the recording will have no suggestions.");
     }
+    let can_auto = remote.is_some();
+    let threshold = a.threshold.clamp(0.5, 1.0);
+    let mut auto = a.auto;
+    if auto && !can_auto {
+        return Err("--auto needs the remote (it advances through it)".into());
+    }
+    if can_auto && !auto && interactive && std::env::args().len() <= 1 {
+        let ans = prompt(&format!(
+            "Advance slides automatically above {:.0}% confidence? (y/N):",
+            threshold * 100.0
+        ));
+        auto = ans.eq_ignore_ascii_case("y") || ans.eq_ignore_ascii_case("yes");
+    }
 
     let mut cap = capture::open(a.device.as_deref(), a.channel)?;
     let factor = factor_for(cap.rate);
@@ -243,49 +262,49 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
     }
 
-    // Slide changes from the remote, stamped with the audio clock.
-    let (live_tx, live_rx) =
-        crossbeam_channel::bounded::<Result<(f64, Option<LiveSlide>), String>>(256);
+    // Slide changes from the remote, stamped with the audio clock, and the results
+    // of advance requests.
+    let (live_tx, live_rx) = crossbeam_channel::bounded::<FromRemote>(256);
+    let (adv_tx, adv_rx) = crossbeam_channel::bounded::<AdvanceReq>(4);
     let poller = remote.map(|mut r| {
         let stop = stop.clone();
         let captured = cap.captured.clone();
         let raw_rate = f64::from(cap.rate);
         std::thread::Builder::new()
             .name("remote-poll".into())
+            .spawn(move || poll(&mut r, &stop, &captured, raw_rate, &live_tx, &adv_rx))
+    });
+    let auto_on = Arc::new(AtomicBool::new(auto));
+    if auto {
+        let msg = format!(
+            "Auto-advance is ON above {:.0}% confidence (type a + Enter to turn it off).",
+            threshold * 100.0
+        );
+        println!("{msg}");
+        write(
+            &mut output,
+            &Event::Note {
+                t: 0.0,
+                message: msg,
+            },
+        );
+    } else if can_auto {
+        println!("Auto-advance is off (type a + Enter to turn it on).");
+    }
+    let (toggle_tx, toggle_rx) = crossbeam_channel::bounded::<()>(8);
+    if can_auto && interactive {
+        let _ = std::thread::Builder::new()
+            .name("keys".into())
             .spawn(move || {
-                let mut last: Option<Option<LiveSlide>> = None;
-                let mut failing = false;
-                while !stop.load(Ordering::SeqCst) {
-                    match r.live() {
-                        Ok(s) => {
-                            if failing {
-                                failing = false;
-                                let _ = live_tx.try_send(Err("remote reachable again".into()));
-                            }
-                            if last.as_ref() != Some(&s) {
-                                let t = captured.load(Ordering::Relaxed) as f64 / raw_rate;
-                                let _ = live_tx.try_send(Ok((t, s.clone())));
-                                last = Some(s);
-                            }
-                            std::thread::sleep(Duration::from_millis(150));
-                        }
-                        Err(RemoteError::Refused(m)) => {
-                            let _ = live_tx.try_send(Err(format!(
-                                "{m}; no more slide changes will be logged"
-                            )));
-                            return;
-                        }
-                        Err(RemoteError::Failed(m)) => {
-                            if !failing {
-                                failing = true;
-                                let _ = live_tx.try_send(Err(m));
-                            }
-                            std::thread::sleep(Duration::from_secs(2));
-                        }
+                for line in std::io::stdin().lock().lines() {
+                    let Ok(line) = line else { return };
+                    if line.trim().eq_ignore_ascii_case("a") && toggle_tx.send(()).is_err() {
+                        return;
                     }
                 }
-            })
-    });
+            });
+    }
+    let mut last_auto: Option<Instant> = None;
 
     let mut dec = Decimator::new(factor);
     let mut raw = Vec::new();
@@ -296,15 +315,48 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     let mut warned_stall = false;
     let mut dropped_seen = 0;
     while !stop.load(Ordering::SeqCst) {
+        while toggle_rx.try_recv().is_ok() {
+            let on = !auto_on.load(Ordering::SeqCst);
+            auto_on.store(on, Ordering::SeqCst);
+            let message = format!("auto-advance turned {}", if on { "ON" } else { "off" });
+            eprintln!("\n{}  {message}", clock(engine.now()));
+            write(
+                &mut output,
+                &Event::Note {
+                    t: engine.now(),
+                    message,
+                },
+            );
+        }
         while let Ok(m) = live_rx.try_recv() {
             match m {
-                Ok((t, s)) => engine.push_live(t, s),
-                Err(message) => {
+                FromRemote::Live(t, s) => engine.push_live(t, s),
+                FromRemote::Note(message) => {
                     eprintln!("\n{message}");
                     write(
                         &mut output,
                         &Event::Note {
                             t: engine.now(),
+                            message,
+                        },
+                    );
+                }
+                FromRemote::Advanced(req, done, message) => {
+                    eprintln!(
+                        "\n{}  {} {} -> {}: {message}",
+                        clock(engine.now()),
+                        if done { "ADVANCED" } else { "NOT ADVANCED" },
+                        req.from,
+                        req.to
+                    );
+                    write(
+                        &mut output,
+                        &Event::Advance {
+                            t: engine.now(),
+                            title: req.title,
+                            from: req.from,
+                            to: req.to,
+                            done,
                             message,
                         },
                     );
@@ -359,7 +411,14 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         }
         for e in engine.push_samples(&mono) {
             if let Event::Suggest {
-                group, confidence, ..
+                id,
+                title,
+                group,
+                position,
+                to,
+                held,
+                confidence,
+                ..
             } = &e
             {
                 eprintln!(
@@ -367,6 +426,44 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
                     clock(e.t()),
                     confidence * 100.0
                 );
+                if auto_on.load(Ordering::SeqCst) {
+                    let req = AdvanceReq {
+                        id: id.clone(),
+                        title: title.clone(),
+                        from: *position,
+                        to: *to,
+                    };
+                    let skip = if *confidence < threshold {
+                        Some(format!(
+                            "confidence {:.0}% is below {:.0}%",
+                            confidence * 100.0,
+                            threshold * 100.0
+                        ))
+                    } else if *held {
+                        Some("the output is frozen or blanked".to_string())
+                    } else if last_auto.is_some_and(|l| l.elapsed() < MIN_AUTO_GAP) {
+                        Some("too soon after the last auto-advance".to_string())
+                    } else {
+                        None
+                    };
+                    match skip {
+                        Some(message) => write(
+                            &mut output,
+                            &Event::Advance {
+                                t: e.t(),
+                                title: req.title,
+                                from: req.from,
+                                to: req.to,
+                                done: false,
+                                message,
+                            },
+                        ),
+                        None => {
+                            last_auto = Some(Instant::now());
+                            let _ = adv_tx.try_send(req);
+                        }
+                    }
+                }
             }
             if let Event::Live { slide, .. } = &e {
                 let what = slide.as_ref().map_or_else(
@@ -431,6 +528,63 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         prompt("Press Enter to close.");
     }
     Ok(())
+}
+
+/// Never auto-advance twice within this long.
+const MIN_AUTO_GAP: Duration = Duration::from_secs(3);
+
+enum FromRemote {
+    Live(f64, Option<LiveSlide>),
+    Note(String),
+    /// The request, whether the slide was changed, and why (not).
+    Advanced(AdvanceReq, bool, String),
+}
+
+/// Poll the remote until `stop`; handle advance requests as they come.
+fn poll(
+    r: &mut Remote,
+    stop: &AtomicBool,
+    captured: &std::sync::atomic::AtomicU64,
+    raw_rate: f64,
+    tx: &crossbeam_channel::Sender<FromRemote>,
+    adv: &crossbeam_channel::Receiver<AdvanceReq>,
+) {
+    let mut last: Option<Option<LiveSlide>> = None;
+    let mut failing = false;
+    while !stop.load(Ordering::SeqCst) {
+        match r.live() {
+            Ok(s) => {
+                if failing {
+                    failing = false;
+                    let _ = tx.try_send(FromRemote::Note("remote reachable again".into()));
+                }
+                if last.as_ref() != Some(&s) {
+                    let t = captured.load(Ordering::Relaxed) as f64 / raw_rate;
+                    let _ = tx.try_send(FromRemote::Live(t, s.clone()));
+                    last = Some(s);
+                }
+                if let Ok(req) = adv.recv_timeout(Duration::from_millis(150)) {
+                    let (done, why) = advance(r, &req);
+                    let _ = tx.try_send(FromRemote::Advanced(req, done, why));
+                }
+            }
+            Err(RemoteError::Refused(m)) => {
+                let _ = tx.try_send(FromRemote::Note(format!(
+                    "{m}; no more slide changes will be logged"
+                )));
+                return;
+            }
+            Err(RemoteError::Failed(m)) => {
+                if !failing {
+                    failing = true;
+                    let _ = tx.try_send(FromRemote::Note(m));
+                }
+                // Requests made while the remote is down are dropped, never queued.
+                while adv.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
 }
 
 fn replay(a: &ReplayArgs) -> Result<(), String> {

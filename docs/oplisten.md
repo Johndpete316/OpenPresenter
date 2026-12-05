@@ -3,10 +3,10 @@ title: oplisten (listen-only prototype)
 tags: [openpresenter, audio, prototype]
 ---
 # oplisten: listen, record, log suggestions
-A separate program that listens to the piano feed during worship, records it, and logs where it *would* have advanced the slides. It never controls OpenPresenter: it only reads what's live through the phone remote, the same way a phone does. Plan and background: [[AUDIO-FOLLOW-PLAN]].
+A separate program that listens to the piano feed during worship, records it, and logs where it would advance the slides. By default it only reads what's live through the phone remote, the same way a phone does. With auto-advance turned on it also taps the next slide through the remote when it's at least 95% confident (see [Auto-advance](#auto-advance)). Plan and background: [[AUDIO-FOLLOW-PLAN]].
 ## Why it can't affect the show
 - Its own process (`oplisten.exe`). OpenPresenter doesn't load it, link it or know about it. If it crashes, hangs or is closed, nothing in OpenPresenter changes.
-- It talks to OpenPresenter in only two ways: one PIN login and `GET /api/state` about 6 times a second, both served by the phone remote's own thread. It never calls a command endpoint.
+- It talks to OpenPresenter only through the phone remote: one PIN login and `GET /api/state` about 6 times a second, served by the remote's own thread. With auto-advance on, it also sends `POST /api/goto/<presentation>/<slide>`, exactly what a phone sends when a slide is tapped, and that reaches the core through the same command path as the clicker.
 - The audio driver callback only copies samples into a fixed-size lock-free ring. Analysis, the WAV file and the log run on oplisten's own main thread.
 ## Build (Windows)
 ```
@@ -19,21 +19,31 @@ Gives `target\release\oplisten.exe`. It isn't part of the installer.
 3. Start `oplisten.exe` (double-click or from a terminal). It asks for:
 	- the input (it lists them; pick the mixer's USB input),
 	- the remote address (Enter accepts its guess, `http://<this PC>:8686`),
-	- the PIN.
+	- the PIN,
+	- whether to auto-advance above 95% confidence (Enter = no).
 4. Run the service as normal. The console shows the level, what's live, and `SUGGEST` lines when it would have advanced.
-5. After the service press **Ctrl+C** in its window. It writes a summary and closes the files.
+5. Type **a** and Enter at any time to turn auto-advance on or off.
+6. After the service press **Ctrl+C** in its window. It writes a summary and closes the files.
 For a mixer channel other than a mono mix, add `--channel 1` (or 2, ...). `oplisten devices` lists inputs. Below-normal priority, if wanted: `start /belownormal oplisten.exe`.
 ## What it does
 - Each live slide is one pass of a verse or chorus (one verse per slide).
 - The first time a part of a hymn ends with the operator going to the next slide, that pass is learned as the reference for that part ("verse", "chorus", by the slide's group name).
 - Later passes of the same part are followed against the reference (chroma features and online time warping, also trying one and two semitones up), and when the music reaches the end it logs **SUGGEST**. It doesn't need to know which verse it is.
 - References are saved after the service, so next time a hymn is sung its first verse can be followed too.
+- It never suggests moving onto a blank slide or out of the song (into the next item). Holds, repeats and endings vary week to week, so those stay with the operator. Older recordings without next-slide information assume the usual "last verse, then blank" ending.
+## Auto-advance
+Off unless asked for (`--auto`, the start-up question, or **a** + Enter while running). When a suggestion comes in, it advances only if all of these hold:
+- confidence is at least the threshold (95%; `--threshold 0.9` changes it),
+- the output isn't frozen or blanked,
+- at least 3 s since its last auto-advance,
+- right before sending, it reads the live slide again: still the slide it was following, and the next slide is still the suggested one (if the operator already moved, it does nothing).
+It only ever moves one slide forward inside the same song, never onto a blank slide, never back, never into the next item. Any operator press simply wins: the listener follows whatever is live. Each attempt is logged as `ADVANCED` or `NOT ADVANCED (reason)` in the labels, and the summary marks slides it advanced and leaves them out of the timing figures.
 ## What it leaves behind
-In `Documents\OpenPresenter Listen\<date time>\`:
+In `Documents\OpenPresenter Listen\<date time>\` (Windows' Documents folder, which may be under OneDrive):
 | File | What |
 |---|---|
 | `audio.wav` | The piano feed, mono 16-bit, 22-24 kHz (about 170 MB an hour) |
-| `labels.txt` | Audacity labels: every slide change (`LIVE ...`) and every suggestion (`SUGGEST ...`) |
+| `labels.txt` | Audacity labels: every slide change (`LIVE ...`), suggestion (`SUGGEST ...`) and auto-advance (`ADVANCED` / `NOT ADVANCED`) |
 | `summary.txt` | One row per slide: when it changed, when it was suggested, the difference, confidence |
 | `events.jsonl` | Everything, one JSON object per line (for replay and analysis) |
 References go to `Documents\OpenPresenter Listen\references\<hymn>\<part>.json`.
@@ -50,4 +60,5 @@ Runs the listener again over a recorded session (same audio, same slide changes)
 ## Limits of this version
 - Hymns are matched to references by presentation title, and parts by group name ("Verse 1" and "Verse 3" are the same part).
 - A part sung for the first time in a service, with no saved reference, only gets learned, not followed.
-- Tested on synthetic piano audio and against OpenPresenter's real remote server. Not yet tested on a real piano feed.
+- Suggestions are logged from 0.5 s before the end of the learned pass (the operator's change point). On the first recordings some passes ended up to 0.8 s short of it and got no suggestion.
+- First real test (2026-12-05, three recorded services with singing in the feed): 10 suggestions, 6 within 1.2 s of the operator. Of the 4 that came 4-15 s early, 3 were on the last part before the blank slide, which is no longer suggested; the fourth (a refrain sung twice, 92%) is below the 95% auto threshold. Auto-advance itself is tested against OpenPresenter's real remote server, not yet on a Sunday.

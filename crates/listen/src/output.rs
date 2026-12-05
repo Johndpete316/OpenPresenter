@@ -14,6 +14,8 @@ pub struct Output {
     labels: BufWriter<File>,
     segments: Vec<Segment>,
     suggestions: usize,
+    /// Times oplisten advanced the slide itself.
+    advanced: Vec<f64>,
 }
 
 impl Output {
@@ -25,6 +27,7 @@ impl Output {
             labels: BufWriter::new(File::create(dir.join("labels.txt"))?),
             segments: Vec::new(),
             suggestions: 0,
+            advanced: Vec::new(),
         })
     }
 
@@ -46,6 +49,7 @@ impl Output {
         match e {
             Event::Segment(s) => self.segments.push(s.clone()),
             Event::Suggest { .. } => self.suggestions += 1,
+            Event::Advance { t, done: true, .. } => self.advanced.push(*t),
             _ => {}
         }
         if !matches!(e, Event::Status { .. }) {
@@ -58,7 +62,7 @@ impl Output {
     pub fn finish(mut self) -> std::io::Result<String> {
         self.events.flush()?;
         self.labels.flush()?;
-        let text = summary(&self.segments);
+        let text = summary(&self.segments, &self.advanced);
         std::fs::write(self.dir.join("summary.txt"), &text)?;
         Ok(text)
     }
@@ -78,6 +82,17 @@ fn label(e: &Event) -> Option<String> {
             confidence * 100.0
         )),
         Event::Note { message, .. } => Some(format!("NOTE {message}")),
+        Event::Advance {
+            from,
+            to,
+            done: true,
+            ..
+        } => Some(format!("ADVANCED {from} -> {to}")),
+        Event::Advance {
+            done: false,
+            message,
+            ..
+        } => Some(format!("NOT ADVANCED ({message})")),
         _ => None,
     }
 }
@@ -90,7 +105,9 @@ pub fn clock(t: f64) -> String {
     format!("{m:.0}:{s:04.1}")
 }
 
-pub fn summary(segments: &[Segment]) -> String {
+/// `advanced`: times oplisten changed the slide itself; those changes aren't counted
+/// as the operator's.
+pub fn summary(segments: &[Segment], advanced: &[f64]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -104,6 +121,11 @@ pub fn summary(segments: &[Segment]) -> String {
     let mut deltas = Vec::new();
     for s in segments {
         let mut notes = Vec::new();
+        // The poller sees our own change a moment after asking for it.
+        let by_us = advanced.iter().any(|a| (0.0..=1.5).contains(&(s.end - a)));
+        if by_us {
+            notes.push("advanced by oplisten".to_owned());
+        }
         if s.learned {
             notes.push("learned as reference".to_owned());
         }
@@ -113,7 +135,7 @@ pub fn summary(segments: &[Segment]) -> String {
         let (sugg, diff, conf) = match (s.suggested, s.delta, s.confidence) {
             (Some(at), Some(d), Some(c)) => {
                 suggested += 1;
-                if s.ended_by == "next slide" {
+                if s.ended_by == "next slide" && !by_us {
                     deltas.push(d);
                     if d.abs() <= 1.0 {
                         within1 += 1;
@@ -168,12 +190,13 @@ pub fn summary(segments: &[Segment]) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "Slides: {}. Followed (had a reference): {followed}. Suggestions: {suggested}.",
-        segments.len()
+        "Slides: {}. Followed (had a reference): {followed}. Suggestions: {suggested}. Advanced by oplisten: {}.",
+        segments.len(),
+        advanced.len()
     );
     let _ = writeln!(
         out,
-        "Of the suggestions where the operator went to the next slide: {} total, {within1} within 1 s, {within2} within 2 s, median difference {median}.",
+        "Of the suggestions where the operator (not oplisten) went to the next slide: {} total, {within1} within 1 s, {within2} within 2 s, median difference {median}.",
         deltas.len()
     );
     let _ = writeln!(

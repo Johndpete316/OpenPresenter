@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::engine::LiveSlide;
+use crate::engine::{LiveSlide, NextSlide};
 
 const COOKIE: &str = "openpresenter_session";
 
@@ -121,7 +121,62 @@ impl Remote {
     }
 }
 
-/// The `live` part of `/api/state`.
+impl Remote {
+    /// Put slide `position` (1-based) of presentation `id` live, like tapping it on
+    /// the phone page.
+    pub fn goto(&mut self, id: &str, position: usize) -> Result<(), RemoteError> {
+        let cookie = self.cookie.clone().unwrap_or_default();
+        let resp = self
+            .agent
+            .post(format!("{}/api/goto/{id}/{position}", self.base))
+            .header("Cookie", cookie)
+            .send_empty()
+            .map_err(|e| RemoteError::Failed(format!("couldn't reach {}: {e}", self.base)))?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(()),
+            401 => {
+                self.cookie = None;
+                Err(RemoteError::Failed("the remote session expired".into()))
+            }
+            s => Err(RemoteError::Failed(format!(
+                "the remote refused (HTTP {s})"
+            ))),
+        }
+    }
+}
+
+/// A request to move from slide `from` to `to` (1-based) of presentation `id`.
+#[derive(Debug, Clone)]
+pub struct AdvanceReq {
+    pub id: String,
+    pub title: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Re-read what's live right before acting: only advance if the operator hasn't
+/// moved, the next slide is still the one suggested, and the output isn't held.
+/// Returns whether the slide was changed, and why (not).
+pub fn advance(r: &mut Remote, req: &AdvanceReq) -> (bool, String) {
+    match r.live() {
+        Ok(Some(l)) if l.id == req.id && l.position == req.from => {
+            if l.held {
+                (false, "the output is frozen or blanked".into())
+            } else if l.advance_target() != Some(req.to) {
+                (false, "the next slide changed".into())
+            } else {
+                match r.goto(&req.id, req.to) {
+                    Ok(()) => (true, "advanced".into()),
+                    Err(e) => (false, e.to_string()),
+                }
+            }
+        }
+        Ok(_) => (false, "the operator already moved".into()),
+        Err(e) => (false, e.to_string()),
+    }
+}
+
+/// The `live` part of `/api/state`, with its next slide and the output state.
 pub fn parse_state(body: &str) -> Result<Option<LiveSlide>, RemoteError> {
     let v: Value = serde_json::from_str(body)
         .map_err(|e| RemoteError::Failed(format!("couldn't read the remote's state: {e}")))?;
@@ -140,12 +195,31 @@ pub fn parse_state(body: &str) -> Result<Option<LiveSlide>, RemoteError> {
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(0)
     };
+    let next = v.get("next").filter(|n| !n.is_null()).and_then(|n| {
+        let same = n.get("same_presentation").and_then(Value::as_bool) == Some(true);
+        let position = n
+            .get("position")
+            .and_then(Value::as_u64)
+            .and_then(|p| usize::try_from(p).ok())
+            .filter(|p| *p > 0)?;
+        same.then(|| NextSlide {
+            position,
+            has_text: n
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty()),
+        })
+    });
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
     Ok(Some(LiveSlide {
         id: s("id"),
         title: s("title"),
         group: s("group"),
         position: n("position"),
         total: n("total"),
+        next,
+        next_known: true,
+        held: flag("frozen") || flag("blanked"),
     }))
 }
 
@@ -174,6 +248,24 @@ mod tests {
         assert_eq!(l.group, "Verse 2");
         assert_eq!(l.position, 3);
         assert_eq!(l.total, 5);
+        assert!(l.next_known && l.next.is_none() && !l.held);
+        let body = r#"{"live":{"id":"p1","title":"H","group":"Verse 3","position":4,"total":5},"next":{"id":"p1","title":"H","text":"  ","same_presentation":true,"position":5},"blanked":true}"#;
+        let l = parse_state(body).unwrap().unwrap();
+        assert_eq!(
+            l.next,
+            Some(NextSlide {
+                position: 5,
+                has_text: false
+            })
+        );
+        assert!(l.held);
+        let body = r#"{"live":{"id":"p1","title":"H","group":"Verse 1","position":2,"total":5},"next":{"id":"p1","title":"H","text":"Line","same_presentation":true,"position":3}}"#;
+        assert_eq!(
+            parse_state(body).unwrap().unwrap().advance_target(),
+            Some(3)
+        );
+        let body = r#"{"live":{"id":"p1","title":"H","group":"","position":5,"total":5},"next":{"id":"p2","title":"Other","text":"Line","same_presentation":false,"position":1}}"#;
+        assert_eq!(parse_state(body).unwrap().unwrap().advance_target(), None);
         assert!(parse_state(r#"{"live":null}"#).unwrap().is_none());
         assert!(parse_state("nope").is_err());
     }

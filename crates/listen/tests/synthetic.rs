@@ -113,6 +113,12 @@ fn song(parts: &[(&str, f32, i32)], early: f64) -> Song {
                 group: group.into(),
                 position: i + 1,
                 total,
+                next: (i + 1 < total).then(|| listen::engine::NextSlide {
+                    position: i + 2,
+                    has_text: true,
+                }),
+                next_known: true,
+                held: false,
             }),
         ));
     }
@@ -181,9 +187,9 @@ fn verses_at_different_tempos() {
     let segs = run(&s);
     assert_eq!(segs.len(), 4);
     assert!(segs[0].learned && segs[0].reference.is_none());
-    // Verse 4 ends with a clear, not a next slide; it still gets a suggestion.
     check(&segs, &[1, 2]);
-    assert!(segs[3].suggested.is_some());
+    // The last verse leads out of the song: left to the operator.
+    assert!(segs[3].suggested.is_none());
 }
 
 #[test]
@@ -265,7 +271,7 @@ fn replay_command_reproduces_a_session() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     println!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success());
-    assert!(stdout.contains("Suggestions: 2."), "{stdout}");
+    assert!(stdout.contains("Suggestions: 1. "), "{stdout}");
     let replay = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
