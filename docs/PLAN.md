@@ -279,13 +279,22 @@ and every new feature works on both kinds of file unless a `.pro6` truly can't h
   (brightness, contrast, saturation, gamma, hue, applied by mpv).
 - [x] Editor: Insert → Video, and a Video tab. Operator: grid tiles show the poster and a
   badge; the Preview panel has Play/Pause, Restart and the time.
-- [ ] **`.pro6` slide videos.** Not read or written yet: no real `.pro6` with a video has been
-  seen (expected: an `RVMediaCue` holding an `RVVideoElement` in the slide's `cues`). Adding a
-  video to a `.pro6` slide asks to save as `.opres` (Unverified). Needs a real file from the
-  church library to map `source`, `playbackBehavior`, `audioVolume`, `inPoint`/`outPoint`,
-  scaling and the end behaviour, then read and write it.
-- [ ] Videos aren't pre-loaded for the next slide yet (the media panel's standby player only
-  pre-loads panel backgrounds); a video slide starts a few frames after it goes live.
+- [ ] **`.pro6` slide videos.** Not read or written by the app yet: no real `.pro6` with a
+  video has been seen. **Sketch (2026-12-05):** `pro6::video` reads a slide's background media
+  and can write a video cue, not wired into load/save. A public PP6 6 sample with a slide
+  *image* shows the cue is not in `cues` but a direct child of the slide:
+  `RVMediaCue rvXMLIvarName="backgroundMediaCue"` holding the element as `rvXMLIvarName="element"`,
+  `source` a percent-encoded Windows path. Video attributes come from a PP5 sample (`audioVolume`,
+  `inPoint`/`outPoint` in `timeScale` units, `playbackBehavior`, `scaleBehavior`). Adding a video
+  to a `.pro6` slide still asks to save as `.opres`. Needs a real file from the church library
+  to confirm the element and map `playbackBehavior`, `behavior` and scaling, then hook it into
+  `doc` load/export.
+- [x] **The next slide's video is pre-loaded (2026-12-05).** The core sets `background_next`
+  to the video of the slide Next would show (`ShowState::next_slide`, including the next or cued
+  playlist item), before every publish; the output's standby player loads it paused and swaps
+  it in when the slide goes live. With no slide video ahead, the Video/Image panel's pre-load
+  stands. Still to check on Windows: the switch is instant. Picture settings (brightness etc.)
+  are applied on the swap, so a video with adjustments might show one unadjusted frame.
 
 ## Unknowns to Verify
 Track findings here as real files arrive. "M0:" notes say how the parser currently handles each one. None are verified against a real file yet.

@@ -18,6 +18,7 @@ pub mod rescale;
 pub mod rtf;
 pub mod schema;
 pub mod timing;
+pub mod video;
 pub mod write;
 
 use std::path::Path;

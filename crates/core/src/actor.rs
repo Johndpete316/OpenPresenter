@@ -186,6 +186,9 @@ struct Core {
     histories: std::collections::HashMap<PathBuf, doc::History>,
     /// Themes to apply once these presentations have loaded.
     pending_theme: std::collections::HashMap<PathBuf, Vec<PendingTheme>>,
+    /// What the Video/Image panel asked to pre-load (`Command::SetBackground`). The next
+    /// slide's own video takes the standby player first (see `refresh_media_next`).
+    panel_next: Option<PathBuf>,
 }
 
 struct PendingTheme {
@@ -212,6 +215,7 @@ impl Core {
             loop_suppressed: None,
             histories: std::collections::HashMap::new(),
             pending_theme: std::collections::HashMap::new(),
+            panel_next: None,
         };
         if let Some(dir) = &config.playlists_dir {
             let (playlists, errors) = crate::playlist::load_dir(dir);
@@ -291,6 +295,7 @@ impl Core {
     }
 
     fn publish(&mut self) {
+        self.refresh_media_next();
         self.s.seq += 1;
         let snap = Arc::new(self.s.clone());
         self.subscribers.retain(|(tx, notify)| {
@@ -484,7 +489,7 @@ impl Core {
                     self.s.background_visible = true;
                 }
                 self.s.background_media = media;
-                self.s.background_next = next;
+                self.panel_next = next;
                 self.s.background_cue = None;
                 self.s.media_paused = false;
             }
@@ -1120,9 +1125,25 @@ impl Core {
         }
     }
 
+    /// The video Next would bring up, so the output can pre-load it (paused, in the
+    /// standby player) and the slide's video starts on time. Otherwise whatever the
+    /// Video/Image panel asked to pre-load. Runs before every publish, so it follows
+    /// every slide change, cue, arrangement change and load.
+    fn refresh_media_next(&mut self) {
+        let upcoming = self.s.next_slide().and_then(|(path, doc, _, flat)| {
+            let v = doc.slides().nth(flat)?.video.as_ref()?;
+            Some(v.media.resolve(&path))
+        });
+        let next = upcoming.or_else(|| self.panel_next.clone());
+        if self.s.background_next != next {
+            tracing::debug!(next = ?next, "background pre-load");
+            self.s.background_next = next;
+        }
+    }
+
     fn clear_media(&mut self) {
         self.s.background_media = None;
-        self.s.background_next = None;
+        self.panel_next = None;
         self.s.background_cue = None;
         self.s.media_paused = false;
     }
@@ -1145,7 +1166,7 @@ impl Core {
         let file = v.media.resolve(path);
         tracing::info!(file = %file.display(), start = ?v.start, end = ?v.end, "slide video");
         self.s.background_media = Some(file);
-        self.s.background_next = None;
+        self.panel_next = None;
         self.s.background_cue = Some(crate::state::MediaCue {
             slide: slide.uuid.clone(),
             video: v.clone(),

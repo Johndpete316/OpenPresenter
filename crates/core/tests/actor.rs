@@ -1249,6 +1249,12 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     );
     assert!(s.media_paused, "waits for Play");
     assert!(s.background_cue.is_some());
+    let missions = std::path::PathBuf::from(MISSIONS);
+    assert_eq!(
+        s.background_next.as_deref(),
+        Some(missions.as_path()),
+        "the next slide's video is pre-loaded"
+    );
     core.send(Command::MediaPlay);
     let s = wait(&rx, "playing", |s| !s.media_paused);
     let restarts = s.media_restart;
@@ -1259,11 +1265,11 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     // Its end: the next slide, whose own video takes over.
     core.send(Command::MediaEnded(intro.clone()));
     let s = wait(&rx, "next slide", |s| pos(s) == Some(1));
-    let missions = std::path::PathBuf::from(MISSIONS);
     assert_eq!(s.background_media.as_deref(), Some(missions.as_path()));
     assert!(!s.media_paused, "starts when the slide is shown");
+    assert!(s.background_next.is_none(), "slide 3 has no video");
     // Its end: the video goes away; the slide stays.
-    core.send(Command::MediaEnded(missions));
+    core.send(Command::MediaEnded(missions.clone()));
     let s = wait(&rx, "video gone", |s| s.background_media.is_none());
     assert_eq!(pos(&s), Some(1));
     assert!(s.background_cue.is_none());
@@ -1278,11 +1284,31 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     assert!(s.background_media.is_none(), "moving on ends the video");
     // A background from the Video/Image panel stays through slide changes.
     let panel = std::path::PathBuf::from("/videos/motion.mp4");
+    let panel_next = std::path::PathBuf::from("/videos/waves.mp4");
+    core.send(Command::SetBackground {
+        media: Some(panel.clone()),
+        next: Some(panel_next.clone()),
+    });
+    let s = wait(&rx, "panel background", |s| s.background_media.is_some());
+    assert_eq!(
+        s.background_next.as_deref(),
+        Some(panel_next.as_path()),
+        "no slide video ahead: the panel's pre-load stands"
+    );
+    // Going back to slide 1: its next (slide 2) has a video, which takes the standby.
+    core.send(Command::GoTo {
+        presentation: path.clone(),
+        position: 0,
+    });
+    let s = wait(&rx, "slide 1 again", |s| pos(s) == Some(0));
+    assert_eq!(s.background_next.as_deref(), Some(missions.as_path()));
     core.send(Command::SetBackground {
         media: Some(panel.clone()),
         next: None,
     });
-    wait(&rx, "panel background", |s| s.background_media.is_some());
+    wait(&rx, "panel background again", |s| {
+        s.background_media.as_deref() == Some(panel.as_path())
+    });
     core.send(Command::GoTo {
         presentation: path.clone(),
         position: 2,

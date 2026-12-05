@@ -761,9 +761,9 @@ impl MediaLayer {
                 }
                 Some(p) if self.paths[a].as_ref() == Some(p) => self.players[a].play()?,
                 Some(p) if self.paths[sb].as_ref() == Some(p) => {
-                    // Pre-loaded: swap in instantly.
+                    // Pre-loaded: swap in instantly. `apply_cue` (always next) sets
+                    // play or pause, so a video that waits for Play makes no sound.
                     self.active = sb;
-                    self.players[sb].play()?;
                     self.players[a].stop()?;
                     self.paths[a] = None;
                     self.has_frame = false;
