@@ -258,7 +258,19 @@ impl WebRemote {
             .unwrap_or_default()
     }
 
-    /// New PIN; connected phones must log in again.
+    /// Link for the QR code: opens the remote already logged in. Carries a long
+    /// random token (not the PIN) that a new PIN replaces.
+    pub fn join_url(&self) -> String {
+        let token = self
+            .shared
+            .auth
+            .lock()
+            .map(|a| a.join_token().to_owned())
+            .unwrap_or_default();
+        format!("{}/join?t={token}", self.url)
+    }
+
+    /// New PIN (and QR code); connected phones must log in again.
     pub fn regenerate_pin(&self) {
         if let Ok(mut a) = self.shared.auth.lock() {
             a.regenerate();
@@ -287,6 +299,7 @@ fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/login", post(login))
+        .route("/join", get(join))
         .route("/logout", post(logout))
         .route("/api/state", get(api_state))
         .route("/api/show", get(api_show))
@@ -342,6 +355,38 @@ async fn login(
         Ok(mut a) => a.login(peer.ip(), &form.pin, Instant::now()),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    login_response(result, peer, "Wrong PIN.")
+}
+
+#[derive(Deserialize)]
+struct JoinQuery {
+    #[serde(default)]
+    t: String,
+}
+
+/// The QR code's link. On success the redirect to `/` takes the token out of the
+/// address bar (and so out of the phone's history and anything shared from it).
+async fn join(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<JoinQuery>,
+) -> Response {
+    if authed(&shared, &headers) {
+        return no_store(Redirect::to("/").into_response());
+    }
+    let result = match shared.auth.lock() {
+        Ok(mut a) => a.join(peer.ip(), &q.t, Instant::now()),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    login_response(
+        result,
+        peer,
+        "This QR code is out of date (the PIN was changed). Enter the PIN instead.",
+    )
+}
+
+fn login_response(result: LoginResult, peer: SocketAddr, wrong: &str) -> Response {
     match result {
         LoginResult::Ok(token) => {
             tracing::info!(peer = %peer.ip(), "phone remote: login");
@@ -352,11 +397,16 @@ async fn login(
             if let Ok(v) = HeaderValue::from_str(&cookie) {
                 r.headers_mut().insert(header::SET_COOKIE, v);
             }
+            // Don't pass the QR token on to anything the page loads.
+            r.headers_mut().insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
             no_store(r)
         }
         LoginResult::WrongPin { attempts_left } => {
-            tracing::warn!(peer = %peer.ip(), attempts_left, "phone remote: wrong PIN");
-            let msg = format!("Wrong PIN. {attempts_left} attempt(s) left before a short lockout.");
+            tracing::warn!(peer = %peer.ip(), attempts_left, "phone remote: wrong PIN or QR code");
+            let msg = format!("{wrong} {attempts_left} attempt(s) left before a short lockout.");
             no_store((StatusCode::UNAUTHORIZED, Html(page::login(Some(&msg)))).into_response())
         }
         LoginResult::LockedOut { retry_after } => {

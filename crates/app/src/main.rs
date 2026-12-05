@@ -1315,11 +1315,25 @@ impl ApplicationHandler<UserEvent> for App {
                     c.receive(&op.egui.egui_ctx);
                 }
                 self.ui.remote = match &self.remote {
-                    Some(r) => ui::RemoteStatus {
-                        url: Some(r.url().to_owned()),
-                        pin: r.pin(),
-                        clients: r.clients(),
-                    },
+                    Some(r) => {
+                        let join = r.join_url();
+                        // Re-encode the QR code only when its link changes (a new PIN).
+                        let qr = match &self.ui.remote {
+                            ui::RemoteStatus {
+                                join_url: Some(j),
+                                qr: Some(q),
+                                ..
+                            } if *j == join => Some(q.clone()),
+                            _ => ui::Qr::new(&join).map(Arc::new),
+                        };
+                        ui::RemoteStatus {
+                            url: Some(r.url().to_owned()),
+                            pin: r.pin(),
+                            clients: r.clients(),
+                            join_url: Some(join),
+                            qr,
+                        }
+                    }
                     None => ui::RemoteStatus::default(),
                 };
                 let (show, settings, ui_state, thumbs) =
