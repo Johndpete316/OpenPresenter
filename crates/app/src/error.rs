@@ -9,6 +9,8 @@ pub enum OutputError {
         requested: usize,
         available: Vec<String>,
     },
+    #[error("the output's screen ({name}) isn't connected and no other screen is free")]
+    ScreenMissing { name: String },
     #[error("no second display found")]
     NoSecondary,
     #[error("couldn't create the output window: {0}")]
@@ -27,9 +29,12 @@ impl OutputError {
                 "No displays were found, so there is nowhere to show slides. Connect a display and try again.".into()
             }
             OutputError::NoSecondary => {
-                "Only the operator's display was found, so the output is off. Connect the projector, or choose a display in the toolbar."
+                "Only the operator's display was found, so the output is off. Connect the projector, or choose a screen under Display in the toolbar."
                     .into()
             }
+            OutputError::ScreenMissing { name } => format!(
+                "The output's screen ({name}) isn't connected, so the output is off. It comes back on by itself when that screen is plugged in."
+            ),
             OutputError::MonitorNotFound { requested, available } => format!(
                 "Output display {requested} isn't connected ({} display(s) found). The output stays off until you choose a connected display.",
                 available.len()
