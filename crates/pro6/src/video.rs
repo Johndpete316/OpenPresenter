@@ -340,7 +340,7 @@ mod tests {
   <array rvXMLIvarName="groups">
     <RVSlideGrouping name="Verse" uuid="A1A1A1A1-0000-0000-0000-000000000000" color="0 0 0 0">
       <array rvXMLIvarName="slides">
-        <RVDisplaySlide backgroundColor="0 0 0 1" highlightColor="" drawingBackgroundColor="false" enabled="true" hotKey="" label="" notes="" UUID="6077F608-7C14-4422-93AF-5ED2CA992D5C" chordChartPath="">
+        <RVDisplaySlide backgroundColor="0 0 0 1" highlightColor="" drawingBackgroundColor="false" enabled="true" hotKey="" label="" notes="" UUID="0B5E1D2A-3C4F-4A6B-9D8E-7F6A5B4C3D2E" chordChartPath="">
           <array rvXMLIvarName="cues" />{media}
           <array rvXMLIvarName="displayElements" />
         </RVDisplaySlide>
@@ -354,8 +354,8 @@ mod tests {
     }
 
     const VIDEO: &str = r#"
-          <RVMediaCue UUID="465A0FEB-C375-41D0-8DB2-1C1EDA100F7C" displayName="Waves.mp4" actionType="0" enabled="1" timeStamp="0" delayTime="0" tags="" nextCueUUID="00000000-0000-0000-0000-000000000000" behavior="1" alignment="4" dateAdded="" rvXMLIvarName="backgroundMediaCue">
-            <RVVideoElement rvXMLIvarName="element" displayName="Waves.mp4" UUID="465a0feb-c375-41d0-8db2-1c1eda100f7c" source="C%3A%5CMedia%5CMy%20Waves.mp4" scaleBehavior="3" audioVolume="0.5" inPoint="0" outPoint="11992" timeScale="600" playRate="1" playbackBehavior="1">
+          <RVMediaCue UUID="C0FFEE00-1234-4ABC-8DEF-0123456789AB" displayName="Waves.mp4" actionType="0" enabled="1" timeStamp="0" delayTime="0" tags="" nextCueUUID="00000000-0000-0000-0000-000000000000" behavior="1" alignment="4" dateAdded="" rvXMLIvarName="backgroundMediaCue">
+            <RVVideoElement rvXMLIvarName="element" displayName="Waves.mp4" UUID="c0ffee00-1234-4abc-8def-0123456789ab" source="C%3A%5CMedia%5CMy%20Waves.mp4" scaleBehavior="3" audioVolume="0.5" inPoint="0" outPoint="11992" timeScale="600" playRate="1" playbackBehavior="1">
               <RVRect3D rvXMLIvarName="position">{0 0 0 0 0}</RVRect3D>
             </RVVideoElement>
           </RVMediaCue>"#;
