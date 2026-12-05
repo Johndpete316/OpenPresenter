@@ -442,6 +442,12 @@ pub struct BackgroundImage {
     pub fit: Fit,
     #[serde(default, skip_serializing_if = "Adjust::is_default")]
     pub adjust: Adjust,
+    /// Mirrored left to right (read from a `.pro6` background cue).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_h: bool,
+    /// Mirrored top to bottom.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_v: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

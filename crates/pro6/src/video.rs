@@ -57,6 +57,9 @@ pub struct BackgroundMedia {
     pub playback_behavior: Option<i64>,
     /// Raw `scaleBehavior`.
     pub scale_behavior: Option<i64>,
+    /// `flippedHorizontally` / `flippedVertically` (images).
+    pub flip_h: bool,
+    pub flip_v: bool,
 }
 
 /// The end setting as PP is assumed to store it (`playbackBehavior`). Unverified.
@@ -118,6 +121,11 @@ impl Slide {
             out_point: secs("outPoint"),
             playback_behavior: int("playbackBehavior"),
             scale_behavior: int("scaleBehavior"),
+            flip_h: matches!(
+                attr(el, "flippedHorizontally").as_deref(),
+                Some("1" | "true")
+            ),
+            flip_v: matches!(attr(el, "flippedVertically").as_deref(), Some("1" | "true")),
         })
     }
 
