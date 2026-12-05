@@ -80,6 +80,9 @@ nav button { display: flex; align-items: center; justify-content: center; gap: 1
 #freeze.on { background: #1d5a70; border-color: #40b0d6; }
 #blank.on { background: #000; border-color: #fff; }
 button:active { filter: brightness(1.3); }
+/* Not connected: what's shown may be out of date. */
+body.stale #stage, body.stale #browser { opacity: .45; }
+body.stale #status { font-weight: 600; }
 button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* Phone on its side: current and next side by side. */
@@ -183,11 +186,16 @@ let follow = true; // grid follows the live presentation
 const wide = matchMedia('(min-width: 900px) and (min-height: 500px)');
 
 function setStatus(t, ok) { $('status').textContent = t; $('status').className = ok ? '' : 'off'; }
+// Commands go over plain HTTP. Not retried (a Next that did arrive must not run
+// twice); a timeout so a tap on a dead connection says so instead of hanging.
 async function post(path) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 5000);
   try {
-    const r = await fetch(path, { method: 'POST' });
+    const r = await fetch(path, { method: 'POST', signal: ctl.signal });
     if (r.status === 401) location.reload();
-  } catch (e) { setStatus('not connected', false); }
+  } catch (e) { setStatus('not connected · tap again', false); wake(); }
+  finally { clearTimeout(t); }
 }
 function cmd(name) { if (navigator.vibrate) navigator.vibrate(10); post('/api/cmd/' + name); }
 $('prev').onclick = () => cmd('prev');
@@ -376,20 +384,57 @@ function renderBrowser() {
 }
 wide.addEventListener('change', () => { gridOf = null; renderBrowser(); });
 
+// Live updates over a WebSocket. A phone that sleeps (or a tab the browser freezes)
+// leaves the socket looking open while it's dead, and no close event comes. So: the
+// server sends a heartbeat every 10 s; no message for 25 s means dead. Coming back to
+// the page (unlock, tab switch, back/forward cache, Wi-Fi back) reconnects at once
+// unless a message arrived in the last 15 s. Each connect resends the full state.
+let ws = null, lastMsg = 0, retries = 0, retryTimer = null, startedAt = 0;
+function stale(on) {
+  document.body.classList.toggle('stale', on);
+  if (on) setStatus(retries > 3 ? 'not connected · retrying…' : 'reconnecting…', false);
+}
 function connect() {
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  ws.onopen = () => setStatus('connected', true);
-  ws.onmessage = e => {
+  clearTimeout(retryTimer); retryTimer = null;
+  if (ws) { const old = ws; ws = null; old.onopen = old.onmessage = old.onclose = old.onerror = null; try { old.close(); } catch (e) {} }
+  const s = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws = s; startedAt = Date.now();
+  s.onopen = () => { if (ws !== s) return; retries = 0; lastMsg = Date.now(); };
+  s.onmessage = e => {
+    if (ws !== s) return;
+    lastMsg = Date.now();
     const m = JSON.parse(e.data);
+    if (m.hb) { if (!document.body.classList.contains('stale')) setStatus('connected', true); return; }
+    stale(false); setStatus('connected', true);
     if (m.playlists) { SH = m; gridOf = null; buildLists(); renderBrowser(); }
     else show(m);
   };
-  ws.onclose = e => {
-    setStatus('reconnecting…', false);
-    if (e.code === 4001) { location.reload(); return; }
-    setTimeout(connect, 1000);
+  s.onclose = e => {
+    if (ws !== s) return;
+    ws = null;
+    if (e.code === 4001) { location.reload(); return; } // logged out (new PIN, program restarted)
+    stale(true);
+    // Quick at first (a blip, or the phone just woke), then every 5 s at most.
+    const delay = Math.min(5000, 300 * 2 ** retries++) + Math.random() * 300;
+    retryTimer = setTimeout(connect, delay);
   };
 }
+function alive() { return ws && ws.readyState === WebSocket.OPEN && Date.now() - lastMsg < 25000; }
+// Back on the page: trust the socket only if it spoke recently.
+function wake() {
+  if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastMsg < 15000) return;
+  if (ws && ws.readyState === WebSocket.CONNECTING && Date.now() - startedAt < 4000) return;
+  retries = 0; stale(true); connect();
+}
+setInterval(() => {
+  if (!ws) return;
+  const dead = ws.readyState === WebSocket.OPEN ? !alive() : ws.readyState === WebSocket.CONNECTING && Date.now() - startedAt > 8000;
+  if (dead) { stale(true); connect(); }
+}, 3000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake(); });
+addEventListener('pageshow', e => { if (e.persisted) wake(); });
+addEventListener('online', wake);
+addEventListener('focus', wake);
 connect();
 </script>
 </body></html>"##;
