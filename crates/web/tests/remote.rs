@@ -350,10 +350,12 @@ async fn qr_link_logs_in_and_new_pin_retires_it() {
     assert!(!join.contains(&format!("={}", remote.pin())));
     let path = join.trim_start_matches(&url).to_owned();
 
+    // Not a redirect: a camera app's cross-site navigation wouldn't send the new
+    // SameSite=Strict cookie along a redirect, so the page moves on by itself.
     let r = http(&url, "GET", &path, None, None).await;
-    assert_eq!(r.status, 303);
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("location.replace('/')"));
     let h = r.headers.to_ascii_lowercase();
-    assert!(h.lines().any(|l| l.trim() == "location: /"), "{h}");
     assert!(h.contains("referrer-policy: no-referrer"));
     let cookie = cookie_from(&r);
     assert_eq!(

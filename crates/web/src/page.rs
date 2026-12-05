@@ -31,6 +31,17 @@ p {{ color: #aaa; font-size: .9rem; }}
     )
 }
 
+/// After a QR login: go on to the remote (see `join` for why it's not a redirect).
+pub const JOINED: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="1;url=/">
+<title>OpenPresenter Remote</title>
+<style>body { font-family: system-ui, sans-serif; background: #121215; color: #eee; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; } a { color: #FFA845; }</style>
+</head><body><p>Connecting… <a href="/">Open the remote</a></p>
+<script>location.replace('/');</script>
+</body></html>"#;
+
 /// The remote. One page, two layouts: a phone gets current/next and the big
 /// buttons; a wide screen also gets the playlists and a slide grid (click = live).
 pub const REMOTE: &str = r##"<!doctype html>
