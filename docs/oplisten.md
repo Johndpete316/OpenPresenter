@@ -3,16 +3,27 @@ title: oplisten (listen-only prototype)
 tags: [openpresenter, audio, prototype]
 ---
 # oplisten: listen, record, log suggestions
-A separate program that listens to the piano feed during worship, records it, and logs where it would advance the slides. By default it only reads what's live through the phone remote, the same way a phone does. With auto-advance turned on it also taps the next slide through the remote when it's at least 95% confident (see [Auto-advance](#auto-advance)). Plan and background: [[AUDIO-FOLLOW-PLAN]].
+A separate program that listens to the piano feed during worship, records it, and logs where it would advance the slides. By default it only reads what's live through the phone remote, the same way a phone does. With auto-advance turned on it also taps the next slide through the remote when it's at least 95% confident (see [Auto-advance](#auto-advance)). Plan and background: [[AUDIO-FOLLOW-PLAN]]. It can also run from inside OpenPresenter, with Listen and Auto buttons on the toolbar (see [In OpenPresenter](#in-openpresenter)).
 ## Why it can't affect the show
 - Its own process (`oplisten.exe`). OpenPresenter doesn't load it, link it or know about it. If it crashes, hangs or is closed, nothing in OpenPresenter changes.
 - It talks to OpenPresenter only through the phone remote: one PIN login and `GET /api/state` about 6 times a second, served by the remote's own thread. With auto-advance on, it also sends `POST /api/goto/<presentation>/<slide>`, exactly what a phone sends when a slide is tapped, and that reaches the core through the same command path as the clicker.
 - The audio driver callback only copies samples into a fixed-size lock-free ring. Analysis, the WAV file and the log run on oplisten's own main thread.
+## In OpenPresenter
+- **Settings → Audio follow → Enabled** puts **Listen** and **Auto** on the toolbar. Off by default. The same tab picks the input and channel, the recordings folder, the confidence needed (default 95%), and whether to start listening with the program, start with Auto on, show the confidence, keep recordings and remember what it learns.
+- **Listen** starts and stops oplisten. Its caption shows what it's doing: *Starting*, *Learning* (first time it hears this part), *Listening*, or the confidence (e.g. *87%*) while it follows a verse. It lights up orange for a moment at each suggestion. Click it for the details, an input level meter, the last suggestion and what became of it, Auto, the threshold, and Stop.
+- **Auto** (or **F6**, `[keys] listen_auto` in settings.toml) turns auto-advance on and off while listening.
+- Each run still leaves its recording, labels and summary in the recordings folder (unless Keep recordings is off), so a Sunday can be replayed and reviewed the same way.
+- How it stays out of the show's way:
+	- oplisten is still its own process, started without a window at below-normal priority. If it exits or stops answering for 5 s it's restarted (after 1 s, then 2 s), and after 3 failures in a row Listen shows the reason and stops trying.
+	- One bridge thread connects it to the show. It reads the show state from its own subscription and writes slide changes through a writer thread with a small queue that drops rather than waits. Nothing in the operator window, the output or the core ever waits for it.
+	- It advances through a new core command, `AutoAdvance`, which moves only if the live slide is still the one the suggestion was made on, the next slide is still the suggested one, and the output isn't frozen or blanked. The bridge sends at most one every 3 s, and only above the threshold.
+	- Closing OpenPresenter closes oplisten's input; it saves its recording and exits by itself.
+- Pipe mode (`oplisten --pipe`, hidden) is how OpenPresenter runs it: slide changes come in on stdin and status goes out on stdout, both as JSON lines, and it stops when stdin ends or sends `{"type":"stop"}`. In: `live` (the live slide, the same fields as the phone remote), `advanced` (logged), `stop`. Out: `state` four times a second (phase, part, confidence, progress, level), plus `start`, `live`, `suggest`, `segment`, `note`, `advance`, `stop` and `error`. `oplisten devices --json` lists inputs for the settings tab.
 ## Build (Windows)
 ```
 cargo build --release -p listen
 ```
-Gives `target\release\oplisten.exe`. It isn't part of the installer.
+Gives `target\release\oplisten.exe`. The installer puts it next to `openpresenter.exe`.
 ## Use on Sunday
 1. In the digital mixer, send the piano (direct, no vocals) to the USB input the PC sees.
 2. Start OpenPresenter as usual and open its **Remote** window to see the address and PIN.

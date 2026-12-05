@@ -13,7 +13,8 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 const RING_SECONDS: usize = 20;
 
 pub struct Capture {
-    _stream: cpal::Stream,
+    /// None for a WAV file played in as if live (testing).
+    _stream: Option<cpal::Stream>,
     pub name: String,
     pub rate: u32,
     pub channels: u16,
@@ -126,7 +127,7 @@ pub fn open(device: Option<&str>, channel: u16) -> Result<Capture, String> {
         .play()
         .map_err(|e| format!("couldn't start {name}: {e}"))?;
     Ok(Capture {
-        _stream: stream,
+        _stream: Some(stream),
         name,
         rate,
         channels,
@@ -179,4 +180,63 @@ where
         on_error,
         None,
     )
+}
+
+/// Play a WAV file in at real-time pace as if it came from an input (for testing
+/// pipe mode without a sound card). It goes quiet at the end of the file.
+pub fn from_wav(path: &std::path::Path) -> Result<Capture, String> {
+    let mut r = hound::WavReader::open(path)
+        .map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    let spec = r.spec();
+    let ch = usize::from(spec.channels.max(1));
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample.max(1) - 1)) as f32;
+            r.samples::<i32>()
+                .filter_map(Result::ok)
+                .map(|v| v as f32 / scale)
+                .collect()
+        }
+    };
+    let mono: Vec<f32> = raw
+        .chunks_exact(ch)
+        .map(|f| f.iter().sum::<f32>() / ch as f32)
+        .collect();
+    let rate = spec.sample_rate;
+    let (mut producer, consumer) = rtrb::RingBuffer::new(rate as usize * RING_SECONDS);
+    let captured = Arc::new(AtomicU64::new(0));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let (_err_tx, errors) = crossbeam_channel::bounded(1);
+    let c = captured.clone();
+    let chunk = (rate as usize / 50).max(1);
+    std::thread::Builder::new()
+        .name("wav-input".into())
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            for (i, part) in mono.chunks(chunk).enumerate() {
+                let due = std::time::Duration::from_secs_f64((i * chunk) as f64 / f64::from(rate));
+                if let Some(wait) = due.checked_sub(start.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                if producer.is_abandoned() {
+                    return;
+                }
+                for v in part {
+                    let _ = producer.push(*v);
+                }
+                c.fetch_add(part.len() as u64, Ordering::Relaxed);
+            }
+        })
+        .map_err(|e| format!("couldn't start the WAV input: {e}"))?;
+    Ok(Capture {
+        _stream: None,
+        name: format!("WAV {}", path.display()),
+        rate,
+        channels: spec.channels,
+        consumer,
+        captured,
+        dropped,
+        errors,
+    })
 }

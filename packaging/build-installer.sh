@@ -23,12 +23,12 @@ if [[ "$build" == *-dirty ]]; then
   echo "warning: uncommitted changes; the installer will say '$build'." >&2
 fi
 
-cargo xwin build --release --target "$target" -p app -p pp6tool
+cargo xwin build --release --target "$target" -p app -p pp6tool -p listen
 
 stage=target/installer/stage
 rm -rf "$stage"
 mkdir -p "$stage"
-cp "target/$target/release/openpresenter.exe" "target/$target/release/pp6tool.exe" "$stage/"
+cp "target/$target/release/openpresenter.exe" "target/$target/release/pp6tool.exe" "target/$target/release/oplisten.exe" "$stage/"
 cp "$mpv_dll" "$stage/libmpv-2.dll"
 cp packaging/THIRD-PARTY.txt "$stage/"
 # CRLF so Notepad and the installer's licence page show it properly.

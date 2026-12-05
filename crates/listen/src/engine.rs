@@ -40,6 +40,22 @@ pub const MIN_CONFIDENCE: f32 = 0.15;
 /// A status line every this-many seconds.
 const STATUS_EVERY_S: f64 = 1.0;
 
+/// A snapshot of what the listener is doing (pipe mode's `state` line).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipeState {
+    pub t: f64,
+    pub level_db: f32,
+    /// idle (nothing live), learning (no reference for this part yet), waiting (no
+    /// music yet), following.
+    pub phase: String,
+    pub title: String,
+    pub group: String,
+    pub progress: Option<f32>,
+    pub confidence: Option<f32>,
+    /// A suggestion was made on this slide.
+    pub suggested: bool,
+}
+
 /// What's live, as the phone remote reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveSlide {
@@ -528,6 +544,39 @@ impl Engine {
                     (Some(_), None) => format!("{what}  waiting for music"),
                 }
             }
+        }
+    }
+
+    /// What it's doing now, for OpenPresenter's indicator (pipe mode).
+    pub fn state(&self) -> PipeState {
+        let (phase, title, group, progress, confidence, suggested) = match &self.open {
+            None => ("idle", String::new(), String::new(), None, None, false),
+            Some(o) => {
+                let best = o.best().map(|(_, p)| p);
+                let phase = match (&o.reference, best) {
+                    (None, _) => "learning",
+                    (Some(_), Some(_)) => "following",
+                    (Some(_), None) => "waiting",
+                };
+                (
+                    phase,
+                    o.slide.title.clone(),
+                    o.slide.group.clone(),
+                    best.map(|p| round3(p.progress)),
+                    best.map(|p| round3(p.confidence())),
+                    o.suggestion.is_some(),
+                )
+            }
+        };
+        PipeState {
+            t: self.now(),
+            level_db: (self.level_db * 10.0).round() / 10.0,
+            phase: phase.into(),
+            title,
+            group,
+            progress,
+            confidence,
+            suggested,
         }
     }
 

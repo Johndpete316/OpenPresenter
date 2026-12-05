@@ -679,6 +679,28 @@ impl Core {
             }
             Command::StartLoop => self.start_loop(at),
             Command::StopLoop => self.stop_loop_by_operator("Loop stopped."),
+            Command::AutoAdvance {
+                presentation,
+                from,
+                to,
+            } => {
+                let still = !self.s.frozen
+                    && !self.s.blanked
+                    && self
+                        .s
+                        .live
+                        .as_ref()
+                        .is_some_and(|l| l.path == presentation && l.position == Some(from))
+                    && self
+                        .s
+                        .next_slide()
+                        .is_some_and(|(p, _, n, _)| p == presentation && n == to);
+                if still {
+                    self.go_live(&presentation, to, Some(at));
+                } else {
+                    tracing::debug!("auto-advance ignored: the live slide changed");
+                }
+            }
             Command::Revert(path) => {
                 Arc::make_mut(&mut self.s.editing).remove(&path);
                 Arc::make_mut(&mut self.s.unsaved).remove(&path);

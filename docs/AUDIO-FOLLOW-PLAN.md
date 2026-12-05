@@ -130,7 +130,8 @@ Every new dependency gets the licence check in `docs/LICENSING.md` and a line in
 - Rust helper with cpal capture, features, OLTW, verse tracker, JSON lines on stdout; CLI to replay WAV files for repeatable tests; ingestion CLI.
 - Run it beside the app on the show PC during a service, writing suggestions to a log only. Compare with the operator's actual presses afterwards.
 - **Exit:** same numbers as phase 0, live, with no glitches in the app (perf numbers in `docs/perf.md` unchanged), helper CPU <5%.
-### Phase 2: bridge in suggest mode
+### Phase 2: bridge in suggest mode (built 2026-12-05, see [[oplisten#In OpenPresenter]])
+- As built: Listen/Auto toolbar toggles, confidence on the Listen button, Settings → Audio follow, F6 for Auto. The Job Object was replaced by closing oplisten's stdin (it exits at end of input), so no `unsafe` was needed. Auto is available here already, behind its own toggle and threshold.
 - `Command::AutoAdvance` (compare-and-set) with tests; bridge thread, watchdog, Job Object, indicator, toggle; the Next button pulses on a suggestion. **Nothing moves by itself.**
 - Fault drills: kill the helper mid-hymn, pull the USB interface, flood stdout with junk, hang the helper, feed silence and noise. In every case the show is unaffected.
 - **Exit:** a month of services with suggestions logged against manual presses; agreement ≥98% within a verse.

@@ -32,7 +32,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// List the audio inputs.
-    Devices,
+    Devices {
+        /// One JSON array of {name, channels, rate, default} (for OpenPresenter).
+        #[arg(long)]
+        json: bool,
+    },
     /// Listen, record and log suggestions (the default). Stop with Ctrl+C.
     Listen(ListenArgs),
     /// Run the listener again over a recorded session folder.
@@ -81,6 +85,14 @@ struct ListenArgs {
     /// Delete this run's recording folder when it stops (no question at the end).
     #[arg(long)]
     discard_recording: bool,
+    /// Run under OpenPresenter: slide changes come in on stdin and status goes out on
+    /// stdout, as JSON lines; no questions; stops at the end of stdin. Implies
+    /// --no-remote and no auto (OpenPresenter decides when to advance).
+    #[arg(long, hide = true)]
+    pipe: bool,
+    /// Testing: play this WAV file in as if it were the input.
+    #[arg(long, hide = true)]
+    wav: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -112,14 +124,23 @@ struct ReplayArgs {
 
 fn main() {
     let cli = Cli::parse();
+    let pipe = match &cli.cmd {
+        Some(Cmd::Listen(a)) => a.pipe,
+        None => cli.listen.pipe,
+        _ => false,
+    };
     let result = match cli.cmd {
-        Some(Cmd::Devices) => devices(),
+        Some(Cmd::Devices { json: false }) => devices(),
+        Some(Cmd::Devices { json: true }) => devices_json(),
         Some(Cmd::Listen(a)) => listen(a),
         Some(Cmd::Replay(a)) => replay(&a),
         None => listen(cli.listen),
     };
     if let Err(e) = result {
         eprintln!("oplisten: {e}");
+        if pipe {
+            emit(&serde_json::json!({ "type": "error", "message": e }));
+        }
         if std::io::stdin().is_terminal() && std::env::args().len() <= 1 {
             // Started by double-click: keep the window open long enough to read it.
             prompt("Press Enter to close.");
@@ -146,6 +167,22 @@ fn devices() -> Result<(), String> {
     Ok(())
 }
 
+fn devices_json() -> Result<(), String> {
+    let list: Vec<_> = capture::inputs()?
+        .into_iter()
+        .map(|d| {
+            serde_json::json!({
+                "name": d.name,
+                "channels": d.channels,
+                "rate": d.rate,
+                "default": d.is_default,
+            })
+        })
+        .collect();
+    println!("{}", serde_json::Value::Array(list));
+    Ok(())
+}
+
 fn prompt(q: &str) -> String {
     print!("{q} ");
     let _ = std::io::stdout().flush();
@@ -162,11 +199,16 @@ fn default_out() -> PathBuf {
 }
 
 fn listen(mut a: ListenArgs) -> Result<(), String> {
-    let interactive = std::io::stdin().is_terminal();
-    if a.device.is_none() && interactive {
+    let pipe = a.pipe;
+    if pipe {
+        a.no_remote = true;
+        a.auto = false;
+    }
+    let interactive = !pipe && std::io::stdin().is_terminal();
+    if a.device.is_none() && a.wav.is_none() && interactive {
         let list = capture::inputs()?;
         if list.len() > 1 {
-            println!("Audio inputs:");
+            eprintln!("Audio inputs:");
             devices()?;
             let pick = prompt("Which input is the piano? (number, Enter = default):");
             if !pick.is_empty() {
@@ -204,12 +246,12 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
             let mut r = Remote::new(&url, &pin);
             r.login()
                 .map_err(|e| format!("{e}. Check the address and PIN, or run with --no-remote."))?;
-            println!("Connected to OpenPresenter at {} (read-only).", r.base());
+            eprintln!("Connected to OpenPresenter at {} (read-only).", r.base());
             remote = Some(r);
         }
     }
     if remote.is_none() {
-        println!("Not reading slide changes: the recording will have no suggestions.");
+        eprintln!("Not reading slide changes: the recording will have no suggestions.");
     }
     let can_auto = remote.is_some();
     let threshold = if a.threshold > 1.0 {
@@ -230,7 +272,10 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         auto = ans.eq_ignore_ascii_case("y") || ans.eq_ignore_ascii_case("yes");
     }
 
-    let mut cap = capture::open(a.device.as_deref(), a.channel)?;
+    let mut cap = match &a.wav {
+        Some(w) => capture::from_wav(w)?,
+        None => capture::open(a.device.as_deref(), a.channel)?,
+    };
     let factor = factor_for(cap.rate);
     let rate = cap.rate / factor;
     let out_root = a.out.clone().unwrap_or_else(default_out);
@@ -257,7 +302,12 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     let (refs, notes) = Refs::load(&refs_dir, rate, a.refs_per == RefsPer::Verse);
     let known = refs.len();
     let mut engine = Engine::new(rate, refs, a.matching);
+    let pipe_gone = AtomicBool::new(false);
     let write = |out: &mut Output, e: &Event| {
+        if pipe && !matches!(e, Event::Status { .. }) && !emit(e) {
+            // OpenPresenter has gone: nobody is listening any more.
+            pipe_gone.store(true, Ordering::SeqCst);
+        }
         if let Err(err) = out.write(e) {
             eprintln!("\ncouldn't write the log: {err}");
         }
@@ -286,12 +336,12 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     for n in notes {
         write(&mut output, &Event::Note { t: 0.0, message: n });
     }
-    println!(
+    eprintln!(
         "Listening to {} ({} Hz, recording at {rate} Hz).",
         cap.name, cap.rate
     );
-    println!("Saving to {}", output.dir().display());
-    println!("{known} reference(s) from earlier services. Press Ctrl+C to stop.\n");
+    eprintln!("Saving to {}", output.dir().display());
+    eprintln!("{known} reference(s) from earlier services. Press Ctrl+C to stop.\n");
 
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -303,6 +353,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     // of advance requests.
     let (live_tx, live_rx) = crossbeam_channel::bounded::<FromRemote>(256);
     let (adv_tx, adv_rx) = crossbeam_channel::bounded::<AdvanceReq>(4);
+    let pipe_tx = live_tx.clone();
     let poller = remote.map(|mut r| {
         let stop = stop.clone();
         let captured = cap.captured.clone();
@@ -311,13 +362,23 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
             .name("remote-poll".into())
             .spawn(move || poll(&mut r, &stop, &captured, raw_rate, &live_tx, &adv_rx))
     });
+    if pipe {
+        pipe_in(
+            stop.clone(),
+            cap.captured.clone(),
+            f64::from(cap.rate),
+            pipe_tx,
+        );
+    } else {
+        drop(pipe_tx);
+    }
     let auto_on = Arc::new(AtomicBool::new(auto));
     if auto {
         let msg = format!(
             "Auto-advance is ON above {:.0}% confidence (type a + Enter to turn it off).",
             threshold * 100.0
         );
-        println!("{msg}");
+        eprintln!("{msg}");
         write(
             &mut output,
             &Event::Note {
@@ -326,13 +387,13 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
             },
         );
     } else if can_auto {
-        println!("Auto-advance is off (type a + Enter to turn it on).");
+        eprintln!("Auto-advance is off (type a + Enter to turn it on).");
     }
     // Typed lines (a = auto on/off, q = stop, answers at the end), read on their own
     // thread so the loop never waits for the keyboard.
     let lines = interactive.then(stdin_lines);
     if interactive {
-        println!("Type q + Enter (or press Ctrl+C) to stop.");
+        eprintln!("Type q + Enter (or press Ctrl+C) to stop.");
     }
     let mut last_auto: Option<Instant> = None;
 
@@ -344,7 +405,16 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     let mut last_audio = Instant::now();
     let mut warned_stall = false;
     let mut dropped_seen = 0;
-    while !stop.load(Ordering::SeqCst) {
+    let mut last_state = Instant::now();
+    while !stop.load(Ordering::SeqCst) && !pipe_gone.load(Ordering::SeqCst) {
+        if pipe && last_state.elapsed() >= PIPE_STATE_EVERY {
+            last_state = Instant::now();
+            let mut v = serde_json::to_value(engine.state()).unwrap_or_default();
+            v["type"] = "state".into();
+            if !emit(&v) {
+                break;
+            }
+        }
         while let Some(line) = lines.as_ref().and_then(|l| l.try_recv().ok()) {
             if line.eq_ignore_ascii_case("q") {
                 stop.store(true, Ordering::SeqCst);
@@ -365,6 +435,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         while let Ok(m) = live_rx.try_recv() {
             match m {
                 FromRemote::Live(t, s) => engine.push_live(t, s),
+                FromRemote::Stop => stop.store(true, Ordering::SeqCst),
                 FromRemote::Note(message) => {
                     eprintln!("\n{message}");
                     write(
@@ -549,7 +620,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     let summary = output
         .finish()
         .map_err(|e| format!("couldn't write the summary: {e}"))?;
-    println!("\n{summary}");
+    eprintln!("\n{summary}");
     // Ask what to keep (testing runs often shouldn't teach it anything).
     let ask = |q: &str| -> Option<bool> {
         let l = lines.as_ref()?;
@@ -569,23 +640,23 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     };
     if save_refs {
         let saved = engine.refs.save_new(&refs_dir, rate, &session);
-        println!(
+        eprintln!(
             "Saved {} reference(s) into {}",
             saved.len(),
             refs_dir.display()
         );
     } else if new_refs > 0 {
-        println!("References from this run were not saved.");
+        eprintln!("References from this run were not saved.");
     }
     let keep = !a.discard_recording
         && ask(&format!("Keep this recording ({})? (Y/n):", dir.display())).unwrap_or(true);
     if keep {
-        println!("Saved: {}", dir.display());
-        println!("Open audio.wav in Audacity, then File > Import > Labels... > labels.txt.");
+        eprintln!("Saved: {}", dir.display());
+        eprintln!("Open audio.wav in Audacity, then File > Import > Labels... > labels.txt.");
     } else {
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => println!("Recording deleted."),
-            Err(e) => println!("Couldn't delete {}: {e}", dir.display()),
+            Ok(()) => eprintln!("Recording deleted."),
+            Err(e) => eprintln!("Couldn't delete {}: {e}", dir.display()),
         }
     }
     if std::env::args().len() <= 1 {
@@ -623,6 +694,88 @@ fn stdin_lines() -> crossbeam_channel::Receiver<String> {
     rx
 }
 
+/// How often pipe mode reports its state.
+const PIPE_STATE_EVERY: Duration = Duration::from_millis(250);
+
+/// One JSON line on stdout (pipe mode). False once stdout is gone.
+fn emit(v: &impl serde::Serialize) -> bool {
+    let Ok(mut line) = serde_json::to_string(v) else {
+        return true;
+    };
+    line.push('\n');
+    let mut out = std::io::stdout().lock();
+    out.write_all(line.as_bytes())
+        .and_then(|()| out.flush())
+        .is_ok()
+}
+
+/// A line from OpenPresenter on stdin (pipe mode).
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PipeIn {
+    /// The live slide changed (or nothing is live).
+    Live {
+        slide: Option<LiveSlide>,
+    },
+    /// OpenPresenter advanced on a suggestion, or decided not to (logged).
+    Advanced {
+        title: String,
+        from: usize,
+        to: usize,
+        done: bool,
+        message: String,
+    },
+    Stop,
+}
+
+/// Read OpenPresenter's lines until `stop`, the end of stdin, or an error; then stop.
+fn pipe_in(
+    stop: Arc<AtomicBool>,
+    captured: Arc<std::sync::atomic::AtomicU64>,
+    raw_rate: f64,
+    tx: crossbeam_channel::Sender<FromRemote>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("pipe-in".into())
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let m = match serde_json::from_str::<PipeIn>(&line) {
+                    Ok(PipeIn::Stop) => break,
+                    Ok(PipeIn::Live { slide }) => {
+                        let t = captured.load(Ordering::Relaxed) as f64 / raw_rate;
+                        FromRemote::Live(t, slide)
+                    }
+                    Ok(PipeIn::Advanced {
+                        title,
+                        from,
+                        to,
+                        done,
+                        message,
+                    }) => FromRemote::Advanced(
+                        AdvanceReq {
+                            id: String::new(),
+                            title,
+                            from,
+                            to,
+                        },
+                        done,
+                        message,
+                    ),
+                    Err(e) => FromRemote::Note(format!("unreadable line from OpenPresenter: {e}")),
+                };
+                let _ = tx.try_send(m);
+            }
+            // In order, after everything sent before it (a blocking send: it must arrive).
+            if tx.send(FromRemote::Stop).is_err() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        });
+}
+
 /// Never auto-advance twice within this long.
 const MIN_AUTO_GAP: Duration = Duration::from_secs(3);
 
@@ -631,6 +784,8 @@ enum FromRemote {
     Note(String),
     /// The request, whether the slide was changed, and why (not).
     Advanced(AdvanceReq, bool, String),
+    /// OpenPresenter said stop, or closed the pipe (pipe mode).
+    Stop,
 }
 
 /// Poll the remote until `stop`; handle advance requests as they come.
