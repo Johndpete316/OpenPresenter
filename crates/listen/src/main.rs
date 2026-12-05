@@ -1,5 +1,6 @@
 //! `oplisten`: listen to the piano, record it, and log where the slides would have
-//! been advanced. Read-only: it never controls OpenPresenter.
+//! been advanced (and advance them, with --auto). Standalone it uses the phone
+//! remote; OpenPresenter runs it with --pipe.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use listen::remote::{self, AdvanceReq, Remote, RemoteError, advance};
 #[command(
     name = "oplisten",
     version,
-    about = "Listens to the piano feed during worship, records it, and logs where it would advance the slides. It never controls OpenPresenter."
+    about = "Listens to the piano feed during worship, records it, and logs where it would advance the slides (or advances them, with --auto)."
 )]
 struct Cli {
     #[command(subcommand)]
