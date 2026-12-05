@@ -96,3 +96,52 @@ fn removing_a_read_background_image_removes_the_cue() {
     assert!(!written.contains("backgroundMediaCue"));
     assert!(written.contains("band.jpg"), "the rest stays");
 }
+
+/// A `.opres` saved before background cues and shapes were read (no
+/// `pro6_background`, no `shape`): opening it shows them, and saving it back to
+/// `.pro6` keeps the cue.
+#[test]
+fn older_opres_files_get_the_background_and_shapes_and_keep_the_cue() {
+    let (d, xml) = load();
+    let mut v = serde_json::to_value(&d).unwrap();
+    for s in v["groups"][0]["slides"].as_array_mut().unwrap() {
+        let s = s.as_object_mut().unwrap();
+        s.remove("background_image");
+        s.remove("pro6_background");
+        for e in s["elements"].as_array_mut().unwrap() {
+            if e["type"] == "pro6" {
+                e.as_object_mut().unwrap().remove("shape");
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("op-legacy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("old.opres");
+    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+    let old = doc::load(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(old.groups, d.groups, "filled in on load");
+    assert_eq!(pro6::write_string(&doc::to_pro6(&old).unwrap()), xml);
+
+    // The same file, as an older version could have left it: no background flag but a
+    // picture of its own. The cue stays.
+    let mut mixed = old.clone();
+    let s = &mut mixed.groups[0].slides[1];
+    s.pro6_background = false;
+    s.background_image.as_mut().unwrap().media.path = "Media/other.png".into();
+    assert!(pro6::write_string(&doc::to_pro6(&mixed).unwrap()).contains("backgroundMediaCue"));
+}
+
+#[test]
+fn background_scale_code_0_stretches() {
+    let xml = std::fs::read_to_string(path()).unwrap().replacen(
+        r#"scaleBehavior="3" manufactureURL"#,
+        r#"scaleBehavior="0" manufactureURL"#,
+        1,
+    );
+    let d = doc::from_pro6(pro6::parse_str(&xml, &path()).unwrap());
+    assert_eq!(
+        d.groups[0].slides[1].background_image.as_ref().unwrap().fit,
+        Fit::Stretch
+    );
+}

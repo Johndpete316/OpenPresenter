@@ -290,20 +290,34 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
         ));
         return;
     }
-    // Fill: scale the picture to cover the box, then crop the middle.
+    // Fill: scale the picture to cover the box, then crop the middle. Fit: scale it to
+    // fit inside, centred with clear bars. Sized from the rounded box, so the picture
+    // is never smaller than the box (Fill) or bigger (Fit).
     let (pw, ph) = match el.fit {
-        Some(Fit::Fill) => match picture::image_size(&el.media.resolve(&doc.path)) {
-            Ok((iw, ih)) => {
-                let s = (bw / iw.max(1) as f32).max(bh / ih.max(1) as f32);
-                (
-                    (iw as f32 * s).round().max(1.0) as u32,
-                    (ih as f32 * s).round().max(1.0) as u32,
-                )
+        Some(fit @ (Fit::Fill | Fit::Fit)) => {
+            match picture::image_size(&el.media.resolve(&doc.path)) {
+                Ok((iw, ih)) => {
+                    let (iw, ih) = (f64::from(iw.max(1)), f64::from(ih.max(1)));
+                    let (sx, sy) = (f64::from(w) / iw, f64::from(h) / ih);
+                    if fit == Fit::Fill {
+                        let s = sx.max(sy);
+                        (
+                            ((iw * s).ceil() as u32).max(w),
+                            ((ih * s).ceil() as u32).max(h),
+                        )
+                    } else {
+                        let s = sx.min(sy);
+                        (
+                            ((iw * s).round() as u32).clamp(1, w),
+                            ((ih * s).round() as u32).clamp(1, h),
+                        )
+                    }
+                }
+                // `sized` below reports the problem.
+                Err(_) => (w, h),
             }
-            // `sized` below reports the problem.
-            Err(_) => (w, h),
-        },
-        Some(Fit::Fit) | Some(Fit::Stretch) | None => (w, h),
+        }
+        Some(Fit::Stretch) | None => (w, h),
     };
     if pw > 16384 || ph > 16384 {
         frame.warnings.push(media_warning(
@@ -328,7 +342,7 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
     let image = if (pw, ph) == (w, h) {
         sized.image
     } else {
-        std::sync::Arc::new(crop_centre(&sized.image, w, h))
+        std::sync::Arc::new(place_centre(&sized.image, w, h))
     };
     let px = picture::adjusted_premultiplied(&image, &el.adjust, el.opacity);
     let rotation = el.rotation.rem_euclid(360.0);
@@ -351,11 +365,14 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
     }
 }
 
-/// The middle `w × h` of `img` (which is at least that big).
-fn crop_centre(img: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
-    let x = img.width().saturating_sub(w) / 2;
-    let y = img.height().saturating_sub(h) / 2;
-    image::imageops::crop_imm(img, x, y, w.min(img.width()), h.min(img.height())).to_image()
+/// `img` centred on a clear `w × h` picture: cropped where it's bigger, with clear
+/// bars where it's smaller.
+fn place_centre(img: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(w, h);
+    let x = (i64::from(w) - i64::from(img.width())) / 2;
+    let y = (i64::from(h) - i64::from(img.height())) / 2;
+    image::imageops::replace(&mut out, img, x, y);
+    out
 }
 
 /// The slide's background image over the whole canvas (Fit / Fill / Stretch),

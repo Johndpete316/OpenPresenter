@@ -162,6 +162,7 @@ pub(crate) fn convert(p: &pro6::Document) -> Document {
                                     .filter(|_| draws_background(&s.extra.element))
                                     .map(rgba),
                                 background_image: background_image(s),
+                                pro6_background: background_image(s).is_some(),
                                 elements,
                                 timer: timings.as_ref().and_then(|t| t.timers.get(&s.uuid)).map(
                                     |t| SlideTimer {
@@ -279,7 +280,13 @@ fn background_image(s: &pro6::Slide) -> Option<BackgroundImage> {
         return None;
     }
     let scale = m.scale_behavior.map(|v| v.to_string());
-    let fit = image_fit(scale.as_deref()).flatten().unwrap_or(Fit::Fill);
+    // Recognised codes as for images (0 stretches); an unknown one fills, as PP7 does
+    // by default.
+    let fit = match image_fit(scale.as_deref()) {
+        Some(Some(f)) => f,
+        Some(None) if scale.is_some() => Fit::Stretch,
+        _ => Fit::Fill,
+    };
     Some(BackgroundImage {
         media: MediaRef {
             path: m.path,
@@ -288,6 +295,45 @@ fn background_image(s: &pro6::Slide) -> Option<BackgroundImage> {
         fit,
         adjust: Adjust::default(),
     })
+}
+
+/// Fill in what newer versions read from the original `.pro6` but a document saved
+/// by an older version doesn't have: slide background pictures (only where the slide
+/// never had one read, see [`Slide::pro6_background`]) and shape drawings.
+pub(crate) fn refresh_from_pro6(doc: &mut Document) {
+    let Some(origin) = doc.pro6.clone() else {
+        return;
+    };
+    let base = convert(&origin);
+    let mut slides = HashMap::new();
+    let mut shapes = HashMap::new();
+    for s in base.groups.iter().flat_map(|g| &g.slides) {
+        if let Some(k) = s.src.as_deref() {
+            slides.insert(k, s);
+        }
+        for e in &s.elements {
+            if let (Element::Pro6(p), Some(k)) = (e, e.src()) {
+                shapes.insert(k, p.shape.clone());
+            }
+        }
+    }
+    for s in doc.groups.iter_mut().flat_map(|g| &mut g.slides) {
+        let Some(b) = s.src.as_deref().and_then(|k| slides.get(k)) else {
+            continue;
+        };
+        if !s.pro6_background && s.background_image.is_none() && b.pro6_background {
+            s.background_image.clone_from(&b.background_image);
+            s.pro6_background = true;
+        }
+        for e in &mut s.elements {
+            if let Element::Pro6(p) = e
+                && p.shape.is_none()
+                && let Some(sh) = p.src.as_deref().and_then(|k| shapes.get(k))
+            {
+                p.shape.clone_from(sh);
+            }
+        }
+    }
 }
 
 /// `{x, y}` as PP writes points and sizes.
@@ -893,7 +939,8 @@ fn export_slide(s: &Slide, ix: &Index<'_>, path: &Path) -> Result<pro6::Slide, E
     }
     // A background image read from the file is kept as it is unless its picture was
     // changed or removed; then the original cue goes (a new picture is native-only).
-    if let Some(b) = &base.background_image
+    if s.pro6_background
+        && let Some(b) = &base.background_image
         && s.background_image.as_ref().map(|n| &n.media) != Some(&b.media)
     {
         ps.set_background_video(None);

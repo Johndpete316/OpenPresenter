@@ -92,6 +92,11 @@ pub struct Slide {
     /// Image filling the canvas behind every element (over the background colour).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_image: Option<BackgroundImage>,
+    /// The background picture was read from the `.pro6` slide's `backgroundMediaCue`,
+    /// so removing or replacing it here removes that cue on export. Files saved before
+    /// cues were read don't have it: their cue is kept whatever the slide says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pro6_background: bool,
     pub elements: Vec<Element>,
     /// Video shown full screen under the slide's elements while the slide is live.
     #[serde(default, skip_serializing_if = "Option::is_none")]

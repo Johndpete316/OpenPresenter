@@ -919,3 +919,52 @@ fn fill_scaled_image_covers_its_box() {
     assert_eq!(px(&stretched, 90, 200), [40, 40, 220, 255]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fit shows the whole picture with clear bars; a box with a fractional size and a
+/// big picture doesn't crash Fill (the picture is sized from the rounded box).
+#[test]
+fn fit_scaled_image_keeps_its_shape_and_odd_boxes_are_safe() {
+    let mut f = fonts();
+    let dir = std::env::temp_dir().join(format!("op-fit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("wide.png");
+    image::RgbaImage::from_pixel(3000, 2000, image::Rgba([40, 40, 220, 255]))
+        .save(&png)
+        .unwrap();
+    let media = doc::MediaRef {
+        path: png.to_string_lossy().into_owned(),
+        sha256: None,
+    };
+    let mut d = load("render_1024x768.pro6");
+    // 3:2 picture in a 100×400 box: 100×67 in the middle, clear above and below.
+    let mut fit = image_box(
+        media.clone(),
+        doc::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 400.0,
+        },
+    );
+    fit.fit = Some(doc::Fit::Fit);
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(fit))];
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&fr, 50, 200), [40, 40, 220, 255]);
+    assert_eq!(px(&fr, 50, 20)[3], 0, "bar above");
+    assert_eq!(px(&fr, 50, 380)[3], 0, "bar below");
+
+    let mut fill = image_box(
+        media,
+        doc::Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 400.5,
+            height: 50.0,
+        },
+    );
+    fill.fit = Some(doc::Fit::Fill);
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(fill))];
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&fr, 400, 30), [40, 40, 220, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
