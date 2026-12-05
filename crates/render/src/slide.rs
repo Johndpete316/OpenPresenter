@@ -9,7 +9,10 @@
 use std::time::Instant;
 
 use cosmic_text::Color;
-use doc::{BackgroundImage, Document, Element, Fit, ImageBox, Rgba, Slide, TextBox, TextProblem};
+use doc::{
+    BackgroundImage, Document, Element, Fit, ImageBox, Pro6Element, Rgba, Slide, TextBox,
+    TextProblem,
+};
 
 use crate::effects;
 use crate::error::{RenderError, RenderWarning};
@@ -53,6 +56,11 @@ pub fn render_slide(
         match el {
             Element::Text(t) => render_text(fonts, doc, slide, t, &mut frame)?,
             Element::Image(i) => render_image(doc, i, &mut frame),
+            Element::Pro6(Pro6Element {
+                uuid,
+                shape: Some(sh),
+                ..
+            }) => crate::shape::render(uuid, sh, &mut frame),
             Element::Pro6(raw) => frame.warnings.push(RenderWarning {
                 element_uuid: raw.uuid.clone(),
                 message: format!("<{}> elements aren't drawn yet", raw.kind),
@@ -108,12 +116,8 @@ fn render_text(
     let box_h = r.height as f32 * p.scale;
 
     let fill = el.fill.map(|f| with_opacity(f, el.opacity));
-    if fill.is_some() && el.corner_radius > 0.0 {
-        frame.warnings.push(warning(
-            el,
-            "rounded corners on the element fill aren't drawn yet".into(),
-        ));
-    }
+    // Rounded corners, in output pixels.
+    let radius = (el.corner_radius.max(0.0) as f32) * p.scale;
     if el.problem == Some(TextProblem::NoStyledText) {
         frame.warnings.push(warning(
             el,
@@ -179,7 +183,7 @@ fn render_text(
             buf: &mut frame.text,
         };
         if let Some(color) = fill {
-            layer.fill(x0, y0, box_w, box_h, color);
+            layer.fill(x0, y0, box_w, box_h, radius, color);
         }
         if let Some(mut l) = layout {
             layer.draw(fonts, &mut l, x0.round() as i32, (y0 + dy).round() as i32);
@@ -220,7 +224,7 @@ fn render_text(
             buf: &mut boxed,
         };
         if let Some(color) = fill {
-            layer.fill(x0 - ox as f32, y0 - oy as f32, box_w, box_h, color);
+            layer.fill(x0 - ox as f32, y0 - oy as f32, box_w, box_h, radius, color);
         }
     }
     if outline.is_some() || shadow.is_some() {
@@ -286,7 +290,30 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
         ));
         return;
     }
-    let sized = match picture::sized(&doc.path, &el.media, w, h, el.flip_h, el.flip_v) {
+    // Fill: scale the picture to cover the box, then crop the middle.
+    let (pw, ph) = match el.fit {
+        Some(Fit::Fill) => match picture::image_size(&el.media.resolve(&doc.path)) {
+            Ok((iw, ih)) => {
+                let s = (bw / iw.max(1) as f32).max(bh / ih.max(1) as f32);
+                (
+                    (iw as f32 * s).round().max(1.0) as u32,
+                    (ih as f32 * s).round().max(1.0) as u32,
+                )
+            }
+            // `sized` below reports the problem.
+            Err(_) => (w, h),
+        },
+        Some(Fit::Fit) | Some(Fit::Stretch) | None => (w, h),
+    };
+    if pw > 16384 || ph > 16384 {
+        frame.warnings.push(media_warning(
+            &el.uuid,
+            "image is too large to draw".into(),
+            false,
+        ));
+        return;
+    }
+    let sized = match picture::sized(&doc.path, &el.media, pw, ph, el.flip_h, el.flip_v) {
         Ok(s) => s,
         Err(e) => {
             frame
@@ -298,7 +325,12 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
     for n in sized.notes {
         frame.warnings.push(media_warning(&el.uuid, n, false));
     }
-    let px = picture::adjusted_premultiplied(&sized.image, &el.adjust, el.opacity);
+    let image = if (pw, ph) == (w, h) {
+        sized.image
+    } else {
+        std::sync::Arc::new(crop_centre(&sized.image, w, h))
+    };
+    let px = picture::adjusted_premultiplied(&image, &el.adjust, el.opacity);
     let rotation = el.rotation.rem_euclid(360.0);
     if rotation == 0.0 {
         composite_offset(
@@ -317,6 +349,13 @@ fn render_image(doc: &Document, el: &ImageBox, frame: &mut SlideFrame) {
             rotation as f32,
         );
     }
+}
+
+/// The middle `w × h` of `img` (which is at least that big).
+fn crop_centre(img: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    let x = img.width().saturating_sub(w) / 2;
+    let y = img.height().saturating_sub(h) / 2;
+    image::imageops::crop_imm(img, x, y, w.min(img.width()), h.min(img.height())).to_image()
 }
 
 /// The slide's background image over the whole canvas (Fit / Fill / Stretch),
@@ -489,7 +528,19 @@ struct Layer<'a> {
 }
 
 impl Layer<'_> {
-    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
+    /// Fill a box, with corners rounded to `radius` when it's above 0.
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: [u8; 4]) {
+        if radius > 0.0 {
+            crate::shape::fill_round_rect(
+                self.buf,
+                self.width,
+                self.clip,
+                (x, y, w, h),
+                radius,
+                color,
+            );
+            return;
+        }
         let (cx0, cy0, cx1, cy1) = self.clip;
         let xa = (x.round() as i32).max(cx0);
         let ya = (y.round() as i32).max(cy0);
@@ -561,6 +612,7 @@ impl Layer<'_> {
                 oy as f32 + y,
                 xb - xa,
                 t,
+                0.0,
                 [c.r(), c.g(), c.b(), c.a()],
             );
         }

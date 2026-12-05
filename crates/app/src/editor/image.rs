@@ -235,6 +235,7 @@ pub fn new_element(d: &doc::Document, im: &Imported) -> ImageBox {
         flip_v: false,
         media: im.media.clone(),
         adjust: Adjust::default(),
+        fit: None,
         src: None,
     }
 }

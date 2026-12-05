@@ -324,12 +324,19 @@ Track findings here as real files arrive. "M0:" notes say how the parser current
 - [ ] RTF font names: family names vs PostScript names (e.g. `ArialMT`, `Helvetica-Bold`). M2 resolves both.
 - [ ] Text overflow beyond the element box (`adjustsHeightToFit`, shrink-to-fit?). M2: draws past the box (clipped to canvas) with a warning.
 - [ ] `drawingBackgroundColor` semantics (slide vs document). M2: slide colour if the slide's flag is true, else the document's if its flag is true, else black.
-- [ ] Fill corner radius: not drawn (render warning). Shadow, stroke (outline), rotation and underline are drawn since the editor redesign (E1/E2). Their directions and field meanings are assumed (see docs/EDITOR-PLAN.md Unknowns).
+- [ ] Fill corner radius: drawn as circular corners of `bezelRadius` canvas pixels (2026-12-05; assumed). Shadow, stroke (outline), rotation and underline are drawn since the editor redesign (E1/E2). Their directions and field meanings are assumed (see docs/EDITOR-PLAN.md Unknowns).
 - [ ] How PP6 layers slide background colour vs background media, and its media scaling (fit/fill). M5: media under an optional slide colour; media fits the canvas area.
 - [ ] Does PP6 accept files edited here: new slides/groups (fresh UUIDs, no Win payloads), regenerated RTF, and arrangements written in the assumed structure?
 - [x] Arrangement XML structure. **Verified** (see above); the M3/M7 assumption was right.
 - [x] Next/Prev at the end of a presentation. **John:** Next moves to the next playlist item (implemented). Prev at the first slide stays put; not specified, so not changed.
 - [ ] Characters missing from the slide's font: cosmic-text draws them from another font. M2 reports a warning; decide whether that is acceptable or should be an error.
+
+- [ ] **Shapes** (`RVShapeElement`, `RVBezierPathElement`), read from the public PP6 samples (2026-12-05) and drawn read-only (`doc::Shape`, `render::shape`): fill = `fillColor` when `drawingFill`, line = the `stroke` dictionary when `drawingStroke`, `RVPoint`s in canvas pixels, `isCircle` / `isRectangle` / `shouldClose`. Assumed: the line is centred on the outline; rotation as for text. Shape shadows and `feather` aren't drawn (warning). `RVHTMLShapeElement` (web content) isn't drawn (warning).
+- [ ] **Slide background image** (`backgroundMediaCue` holding an `RVImageElement`, seen in the public PP6 "Feature Test" sample): read as the slide's background image (2026-12-05). `scaleBehavior="3"` is read as Fill (assumed). Removing or replacing that picture here deletes the cue on export; nothing writes a new image cue yet.
+
+### Public sample files (2026-12-05, github.com/ChrisMBarr/ProPresenter-Parser `sample-files/`, MIT)
+- The 4 `.pro6` samples open and save back byte-identical. "Feature Test" uses Helvetica and Georgia: Helvetica isn't a Windows font, so on the show PC its slide is refused like any missing font.
+- The PP4, PP5 and PP7 (`.pro`, protobuf) samples aren't supported. John, 2026-12-05: PP6 only for now.
 
 ### Found in real files (2026-11-20, `pp6-examples/`: Welcome, two hymns)
 - [ ] **`WinFlowData` is a WPF `FlowDocument`** (XAML: paragraphs, runs, `FontFamily`, `FontSize`, `Foreground`), and **`WinFontData` is an `RVFont` XML** (kerning, line spacing, outline colour). PP6 for Windows may render from these rather than RTF, so dropping them on edit (M1/M7) **must be checked in PP6**. Alternative: regenerate `WinFlowData` from the edited text.

@@ -211,7 +211,7 @@ pub enum Element {
     Text(Box<TextBox>),
     Image(Box<ImageBox>),
     /// A `.pro6` element the native model doesn't describe yet (shape, media, ...).
-    /// Kept in place and written back unchanged; not drawn.
+    /// Kept in place and written back unchanged; drawn only if it's a known shape.
     Pro6(Pro6Element),
 }
 
@@ -411,6 +411,9 @@ pub struct ImageBox {
     pub media: MediaRef,
     #[serde(default, skip_serializing_if = "Adjust::is_default")]
     pub adjust: Adjust,
+    /// How the picture fills the box; `None` stretches it to the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
 }
@@ -441,8 +444,54 @@ pub struct Pro6Element {
     pub uuid: String,
     /// XML element name, e.g. `RVShapeElement`.
     pub kind: String,
+    /// How to draw it, for the shapes that are understood (read from the file; the
+    /// editor doesn't change it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Box<Shape>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
+}
+
+/// A rectangle, ellipse or freeform shape from a `.pro6` (`RVShapeElement`,
+/// `RVBezierPathElement`), drawn but not editable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shape {
+    pub frame: Rect,
+    /// Degrees clockwise, about the frame's centre.
+    pub rotation: f64,
+    pub opacity: f64,
+    pub fill: Option<Rgba>,
+    /// Line along the outline, centred on it.
+    pub stroke: Option<Outline>,
+    /// Rounded corners of a rectangle, in canvas pixels.
+    pub corner_radius: f64,
+    pub path: ShapePath,
+    /// The file asks for a drop shadow (not drawn yet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadow: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapePath {
+    /// The frame.
+    Rectangle,
+    /// The ellipse in the frame.
+    Ellipse,
+    /// Cubic Bézier curve through `points`, in canvas pixels.
+    Bezier {
+        points: Vec<BezierPoint>,
+        closed: bool,
+    },
+}
+
+/// A point on a Bézier path and its two control points (canvas pixels): the curve
+/// leaves the point towards `front` and arrives at it from `behind`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BezierPoint {
+    pub point: (f64, f64),
+    pub behind: (f64, f64),
+    pub front: (f64, f64),
 }
 
 /// Element rectangle in canvas pixels.

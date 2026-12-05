@@ -14,6 +14,7 @@ doc.workspace = true
 thiserror = "2.0.21"
 tracing = "0.1.44"
 sha2 = "0.11.1"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 
 [lints]
 workspace = true

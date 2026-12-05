@@ -39,6 +39,8 @@ pub struct MediaUse {
     pub slide_cues: usize,
     pub time_cues: usize,
     pub media_tracks: usize,
+    /// Slides with a background picture or video (`backgroundMediaCue`).
+    pub slide_backgrounds: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -204,8 +206,12 @@ fn scan_file(path: &Path, rel: String, summary: &mut Summary) -> FileResult {
         slide_cues: doc.slides().map(|s| s.cue_count()).sum(),
         time_cues: doc.timeline.as_ref().map_or(0, |t| t.time_cue_count()),
         media_tracks: doc.timeline.as_ref().map_or(0, |t| t.media_track_count()),
+        slide_backgrounds: doc
+            .slides()
+            .filter(|s| s.background_media().is_some())
+            .count(),
     };
-    if media.slide_cues + media.time_cues + media.media_tracks > 0 {
+    if media.slide_cues + media.time_cues + media.media_tracks + media.slide_backgrounds > 0 {
         result.media = Some(media);
     }
     result.warnings = doc
@@ -322,12 +328,12 @@ pub fn render_text(r: &Report, title: &str) -> String {
     );
     section(
         &mut o,
-        "FILES WITH MEDIA / CUES (not supported until M8)",
+        "FILES WITH MEDIA / CUES",
         r.files.iter().filter_map(|f| {
             let m = f.media.as_ref()?;
             Some(format!(
-                "{}  slide cues {}, timeCues {}, mediaTracks {}",
-                f.path, m.slide_cues, m.time_cues, m.media_tracks
+                "{}  slide cues {}, timeCues {}, mediaTracks {}, slide backgrounds {}",
+                f.path, m.slide_cues, m.time_cues, m.media_tracks, m.slide_backgrounds
             ))
         }),
     );
@@ -373,15 +379,19 @@ mod tests {
     fn fixtures_report_counts() {
         let r = build(&fixtures()).unwrap();
         let s = &r.summary;
-        assert_eq!((s.files_total, s.files_ok, s.files_failed), (11, 5, 6));
+        assert_eq!((s.files_total, s.files_ok, s.files_failed), (12, 6, 6));
         assert_eq!(s.canvas_sizes.get("1024x768"), Some(&4));
-        assert_eq!(s.canvas_sizes.get("1920x1080"), Some(&1));
+        assert_eq!(s.canvas_sizes.get("1920x1080"), Some(&2));
         assert_eq!(s.fonts.get("Arial").map(|f| f.files), Some(3));
         assert_eq!(s.fonts.get("Georgia").map(|f| f.files), Some(1));
         assert_eq!(s.disabled_slides, 2);
         assert_eq!(
             s.files_with_media,
-            ["announcements_synthetic.pro6", "unknowns.pro6"]
+            [
+                "announcements_synthetic.pro6",
+                "shapes_1920x1080.pro6",
+                "unknowns.pro6"
+            ]
         );
         assert!(!s.elements["SyntheticArrangement"].known);
         assert!(!s.elements["RVPresentationDocument"].attributes["futureRootAttr"].known);
@@ -393,6 +403,6 @@ mod tests {
         let r = build(&fixtures()).unwrap();
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
-        assert_eq!(v["summary"]["files_total"], 11);
+        assert_eq!(v["summary"]["files_total"], 12);
     }
 }
