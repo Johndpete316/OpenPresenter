@@ -18,10 +18,11 @@ pub fn attach_parent() {
 #[cfg(not(windows))]
 pub fn attach_parent() {}
 
-/// A startup failure the operator must see: logged, printed for a terminal, and
+/// A failure that ends the app, which the operator must see: logged, printed for a terminal, and
 /// shown in a dialog, because a GUI program has no console to print to.
 pub fn fatal(message: &str) {
     tracing::error!(%message, "couldn't start");
+    crate::crash::flush_log();
     eprintln!("{message}");
     if std::env::var_os("OPENPRESENTER_NO_CRASH_DIALOG").is_none() {
         let _ = rfd::MessageDialog::new()

@@ -180,6 +180,17 @@ pub fn init_logging(logs_dir: PathBuf, verbose: bool) -> CrashContext {
     ctx
 }
 
+/// Write out queued file-log lines before the process exits. The guard lives in a
+/// static, which is never dropped, so exiting without this loses the last lines.
+/// Later log lines no longer reach the file.
+pub fn flush_log() {
+    if let Some(g) = FILE_GUARD.get()
+        && let Ok(mut g) = g.lock()
+    {
+        drop(g.take());
+    }
+}
+
 pub fn install_panic_hook(ctx: CrashContext) {
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -214,12 +225,7 @@ pub fn install_panic_hook(ctx: CrashContext) {
             return;
         }
         tracing::error!(%message, %location, %thread, report = ?path, "unrecoverable fault; exiting");
-        // Flush the file log before exiting.
-        if let Some(g) = FILE_GUARD.get()
-            && let Ok(mut g) = g.lock()
-        {
-            drop(g.take());
-        }
+        flush_log();
         eprintln!(
             "\nOpenPresenter hit an unrecoverable error and must close: {message}\nCrash report: {where_}"
         );

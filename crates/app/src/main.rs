@@ -258,7 +258,16 @@ fn unix_secs() -> u64 {
 fn main() -> ExitCode {
     let started = Instant::now();
     console::attach_parent();
-    let args = Args::parse();
+    let args = match Args::try_parse() {
+        Ok(a) => a,
+        // A bad argument (e.g. in a shortcut) must be visible without a console;
+        // --help and --version print to the launching terminal as usual.
+        Err(e) if e.use_stderr() => {
+            console::fatal(&e.to_string());
+            return ExitCode::from(2);
+        }
+        Err(e) => e.exit(),
+    };
     let paths = paths(args.data_dir.clone());
     let crash = crash::init_logging(paths.logs.clone(), args.verbose);
     crash::install_panic_hook(crash.clone());
