@@ -12,6 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use listen::capture;
 use listen::dsp::{Decimator, factor_for};
 use listen::engine::{Engine, Event, LiveSlide, Refs};
+use listen::follow::Match;
 use listen::output::{Output, clock};
 use listen::remote::{self, AdvanceReq, Remote, RemoteError, advance};
 
@@ -64,6 +65,9 @@ struct ListenArgs {
     /// Advance the slides when a suggestion is at least --threshold confident.
     #[arg(long)]
     auto: bool,
+    /// Compare passes by notes (pitch classes) or by chords (any key).
+    #[arg(long = "match", value_enum, default_value_t = Match::Notes)]
+    matching: Match,
     /// Confidence needed to auto-advance: 0.92 or 92 (percent). Lowest allowed 50.
     #[arg(long, default_value_t = 0.95)]
     threshold: f32,
@@ -82,6 +86,9 @@ struct ReplayArgs {
     /// Start with the references in this folder instead of none.
     #[arg(long)]
     refs: Option<PathBuf>,
+    /// Compare passes by notes (pitch classes) or by chords (any key).
+    #[arg(long = "match", value_enum, default_value_t = Match::Notes)]
+    matching: Match,
 }
 
 fn main() {
@@ -230,7 +237,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     .map_err(|e| format!("couldn't create {}: {e}", wav_path.display()))?;
     let (refs, notes) = Refs::load(&refs_dir, rate);
     let known = refs.len();
-    let mut engine = Engine::new(rate, refs);
+    let mut engine = Engine::new(rate, refs, a.matching);
     let write = |out: &mut Output, e: &Event| {
         if let Err(err) = out.write(e) {
             eprintln!("\ncouldn't write the log: {err}");
@@ -242,7 +249,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
             t: 0.0,
             wall: jiff::ZonedDateTime::now().to_string(),
             version: env!("CARGO_PKG_VERSION").into(),
-            mode: "listen".into(),
+            mode: format!("listen ({})", a.matching.name()),
             device: format!(
                 "{} ({} ch, {} Hz, channel {})",
                 cap.name,
@@ -670,7 +677,7 @@ fn replay(a: &ReplayArgs) -> Result<(), String> {
         Some(d) => Refs::load(d, rate).0,
         None => Refs::default(),
     };
-    let mut engine = Engine::new(rate, refs);
+    let mut engine = Engine::new(rate, refs, a.matching);
     let mut lives = 0;
     for line in text.lines() {
         if let Ok(Event::Live { t, slide }) = serde_json::from_str::<Event>(line) {
@@ -681,13 +688,16 @@ fn replay(a: &ReplayArgs) -> Result<(), String> {
     let stamp = jiff::ZonedDateTime::now()
         .strftime("%Y-%m-%d %H%M%S")
         .to_string();
-    let mut output = Output::create(&a.session.join(format!("replay {stamp}")))
-        .map_err(|e| format!("couldn't create the replay folder: {e}"))?;
+    let mut output = Output::create(
+        &a.session
+            .join(format!("replay {stamp} {}", a.matching.name())),
+    )
+    .map_err(|e| format!("couldn't create the replay folder: {e}"))?;
     let _ = output.write(&Event::Start {
         t: 0.0,
         wall: jiff::ZonedDateTime::now().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
-        mode: "replay".into(),
+        mode: format!("replay ({})", a.matching.name()),
         device: wav_path.display().to_string(),
         sample_rate: rate,
     });

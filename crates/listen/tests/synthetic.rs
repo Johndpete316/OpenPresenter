@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use listen::engine::{Engine, Event, LiveSlide, Refs, Segment};
+use listen::follow::Match;
 
 const RATE: u32 = 24_000;
 
@@ -126,8 +127,8 @@ fn song(parts: &[(&str, f32, i32)], early: f64) -> Song {
     Song { audio, changes }
 }
 
-fn run(s: &Song) -> Vec<Segment> {
-    let mut e = Engine::new(RATE, Refs::default());
+fn run_with(s: &Song, mode: Match) -> Vec<Segment> {
+    let mut e = Engine::new(RATE, Refs::default(), mode);
     for (t, sl) in &s.changes {
         e.push_live(*t, sl.clone());
     }
@@ -143,6 +144,30 @@ fn run(s: &Song) -> Vec<Segment> {
             _ => None,
         })
         .collect()
+}
+
+/// Both ways of matching must pass every song.
+fn run(s: &Song) -> Vec<Segment> {
+    let chords = run_with(s, Match::Chords);
+    println!("-- chords");
+    for c in &chords {
+        println!("{} delta={:?} conf={:?}", c.group, c.delta, c.confidence);
+    }
+    let notes = run_with(s, Match::Notes);
+    for (a, b) in notes.iter().zip(&chords) {
+        assert_eq!(
+            a.suggested.is_some(),
+            b.suggested.is_some(),
+            "{} vs {}",
+            a.group,
+            b.group
+        );
+        if let (Some(x), Some(y)) = (a.delta, b.delta) {
+            assert!(y.abs() <= 1.0, "chords: {} {y:+.2}", b.group);
+            assert!((x - y).abs() < 1.0);
+        }
+    }
+    notes
 }
 
 fn check(segs: &[Segment], expect_followed: &[usize]) {
@@ -316,7 +341,7 @@ fn silence_never_suggests() {
     let second = audio.len() as f64 / f64::from(RATE);
     // Second time: 30 s of title in complete silence.
     silence(30.0, &mut audio);
-    let mut e = Engine::new(RATE, Refs::default());
+    let mut e = Engine::new(RATE, Refs::default(), Match::Notes);
     e.push_live(0.0, Some(title(1)));
     e.push_live(12.0, Some(verse.clone()));
     e.push_live(second, Some(title(1)));

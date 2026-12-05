@@ -16,10 +16,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::{Chroma, Features, Frame, HOP};
-use crate::follow::{Follower, Position};
+use crate::follow::{Featurizer, Follower, Match, Position};
 
-/// Key shifts tried for every pass: same key, one and two semitones up.
-const SHIFTS: [usize; 3] = [0, 1, 2];
 /// A pass shorter or longer than this (seconds) isn't learned as a reference.
 const LEARN_MIN_S: f64 = 6.0;
 const LEARN_MAX_S: f64 = 300.0;
@@ -367,6 +365,7 @@ impl Open {
 
 /// Feed it samples and slide changes in time order; it returns events.
 pub struct Engine {
+    mode: Match,
     sample_rate: u32,
     features: Features,
     frames_buf: Vec<Frame>,
@@ -381,8 +380,9 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(sample_rate: u32, refs: Refs) -> Self {
+    pub fn new(sample_rate: u32, refs: Refs, mode: Match) -> Self {
         Self {
+            mode,
             sample_rate,
             features: Features::new(sample_rate),
             frames_buf: Vec::new(),
@@ -514,10 +514,14 @@ impl Engine {
             let kind = s.kind();
             let (followers, reference, ref_sound) = match self.refs.get(&s.title, &kind) {
                 Some((frames, source, _)) => (
-                    SHIFTS
-                        .iter()
-                        .map(|&sh| Follower::new(frames.clone(), sh))
-                        .collect(),
+                    {
+                        let feats = Arc::new(Featurizer::all(self.mode, &frames));
+                        self.mode
+                            .shifts()
+                            .into_iter()
+                            .map(|sh| Follower::new(feats.clone(), sh, self.mode))
+                            .collect()
+                    },
                     Some(source),
                     frames.iter().filter(|c| !is_silent(c)).count(),
                 ),

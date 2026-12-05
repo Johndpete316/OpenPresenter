@@ -18,12 +18,122 @@ pub const START_SLACK: usize = 46;
 pub const BAND: f32 = 1.45;
 const INF: f32 = f32::INFINITY;
 
+/// What passes are compared on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum Match {
+    /// Pitch-class profiles frame by frame, same key or 1-2 semitones up.
+    #[default]
+    Notes,
+    /// Likely chord at each moment (24 major/minor triads, lightly smoothed), in any
+    /// of the 12 keys. A different voicing or fill over the same chords still matches.
+    Chords,
+}
+
+impl Match {
+    pub fn shifts(self) -> Vec<usize> {
+        match self {
+            Match::Notes => vec![0, 1, 2],
+            Match::Chords => (0..12).collect(),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Match::Notes => "notes",
+            Match::Chords => "chords",
+        }
+    }
+}
+
+/// A frame's feature: the chroma (first 12 values) or chord likelihoods (24),
+/// L2-normalised; all zeros is silence.
+pub type Feat = [f32; 24];
+
+/// How sharply chord scores are turned into likelihoods.
+const CHORD_SHARPNESS: f32 = 12.0;
+/// Exponential smoothing of chord likelihoods per frame (~0.15 s at 23 frames/s).
+const CHORD_SMOOTH: f32 = 0.35;
+
+/// Turns chroma into features, frame by frame (keeps the smoothing state).
+#[derive(Clone)]
+pub struct Featurizer {
+    mode: Match,
+    smooth: Option<[f32; 24]>,
+}
+
+impl Featurizer {
+    pub fn new(mode: Match) -> Self {
+        Self { mode, smooth: None }
+    }
+
+    pub fn push(&mut self, c: &Chroma) -> Feat {
+        let mut out = [0.0; 24];
+        if c.iter().all(|v| *v == 0.0) {
+            self.smooth = None;
+            return out;
+        }
+        match self.mode {
+            Match::Notes => out[..12].copy_from_slice(c),
+            Match::Chords => {
+                let p = chord_likelihoods(c);
+                let s = match self.smooth {
+                    Some(prev) => {
+                        let mut s = [0.0; 24];
+                        for k in 0..24 {
+                            s[k] = CHORD_SMOOTH * p[k] + (1.0 - CHORD_SMOOTH) * prev[k];
+                        }
+                        s
+                    }
+                    None => p,
+                };
+                self.smooth = Some(s);
+                out = s;
+            }
+        }
+        let n = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if n > 1e-9 {
+            for v in &mut out {
+                *v /= n;
+            }
+        }
+        out
+    }
+
+    /// Features for a whole reference pass.
+    pub fn all(mode: Match, frames: &[Chroma]) -> Vec<Feat> {
+        let mut f = Self::new(mode);
+        frames.iter().map(|c| f.push(c)).collect()
+    }
+}
+
+/// Likelihood of each major (0-11) and minor (12-23) triad, by root.
+pub fn chord_likelihoods(c: &Chroma) -> [f32; 24] {
+    let mut score = [0.0f32; 24];
+    let norm = 3f32.sqrt();
+    for root in 0..12 {
+        let maj = c[root] + c[(root + 4) % 12] + c[(root + 7) % 12];
+        let min = c[root] + c[(root + 3) % 12] + c[(root + 7) % 12];
+        score[root] = maj / norm;
+        score[12 + root] = min / norm;
+    }
+    let max = score.iter().copied().fold(f32::MIN, f32::max);
+    let mut sum = 0.0;
+    for v in &mut score {
+        *v = (CHORD_SHARPNESS * (*v - max)).exp();
+        sum += *v;
+    }
+    for v in &mut score {
+        *v /= sum;
+    }
+    score
+}
+
 /// Cost of silence against silence: it lines up (better than silence against
 /// music, 1.0) but isn't evidence of the tune, so it doesn't raise confidence.
 pub const SILENCE_COST: f32 = 0.3;
 
 /// 0 for identical profiles, 1 for unrelated ones; silence matches only silence.
-pub fn cost(a: &Chroma, b: &Chroma) -> f32 {
+pub fn cost(a: &Feat, b: &Feat) -> f32 {
     let za = a.iter().all(|v| *v == 0.0);
     let zb = b.iter().all(|v| *v == 0.0);
     match (za, zb) {
@@ -70,8 +180,9 @@ impl Position {
 }
 
 pub struct Follower {
-    reference: Arc<Vec<Chroma>>,
+    reference: Arc<Vec<Feat>>,
     pub shift: usize,
+    live: Featurizer,
     /// Accumulated costs for live frames j-1 and j-2.
     d1: Vec<f32>,
     d2: Vec<f32>,
@@ -83,11 +194,13 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn new(reference: Arc<Vec<Chroma>>, shift: usize) -> Self {
+    /// `reference`: features from [`Featurizer::all`] with the same `mode`.
+    pub fn new(reference: Arc<Vec<Feat>>, shift: usize, mode: Match) -> Self {
         let n = reference.len();
         Self {
             reference,
             shift,
+            live: Featurizer::new(mode),
             d1: vec![INF; n],
             d2: vec![INF; n],
             c1: vec![INF; n],
@@ -116,7 +229,7 @@ impl Follower {
         if n == 0 {
             return None;
         }
-        let q = unshift(live, self.shift);
+        let q = self.live.push(&unshift(live, self.shift));
         let j = self.j;
         let jf = j as f32;
         let lo = ((jf / BAND) as usize).saturating_sub(START_SLACK);
@@ -214,6 +327,66 @@ mod tests {
         v
     }
 
+    fn notes(r: &Arc<Vec<Chroma>>, shift: usize) -> Follower {
+        Follower::new(
+            Arc::new(Featurizer::all(Match::Notes, r)),
+            shift,
+            Match::Notes,
+        )
+    }
+
+    fn chords(r: &[Chroma], shift: usize) -> Follower {
+        Follower::new(
+            Arc::new(Featurizer::all(Match::Chords, r)),
+            shift,
+            Match::Chords,
+        )
+    }
+
+    #[test]
+    fn chords_ignore_voicing_and_follow_any_key() {
+        // Same progression, different voicing (inversions, doubled notes, a passing
+        // tone) and a fourth higher: chords still follow it; notes don't as well.
+        let r = tune(&HYMN, 20);
+        let mut live = Vec::new();
+        for (k, ch) in HYMN.iter().enumerate() {
+            let mut c = [0.03; 12];
+            for &p in ch {
+                c[(p + 5) % 12] = if p == ch[0] { 1.0 } else { 0.6 };
+            }
+            c[(ch[0] + 5 + 2) % 12] += 0.35 * (k % 2) as f32; // passing tone
+            normalize(&mut c);
+            live.extend(std::iter::repeat_n(c, 22));
+        }
+        let mut f = chords(&r, 5);
+        let mut last = None;
+        for q in &live {
+            last = f.push(q);
+        }
+        let p = last.unwrap();
+        assert!(p.progress > 0.95, "{p:?}");
+        assert!(p.confidence() > 0.8, "{p:?}");
+        // Unrelated chords stay low.
+        let other = tune(&[[1, 6, 10], [3, 8, 11], [1, 4, 8]], 80);
+        let mut f = chords(&r, 0);
+        let mut last = None;
+        for q in &other {
+            last = f.push(q);
+        }
+        assert!(last.unwrap().confidence() < 0.4, "{last:?}");
+    }
+
+    #[test]
+    fn chord_likelihoods_pick_the_triad() {
+        let mut c = [0.0; 12];
+        for p in [9, 0, 4] {
+            c[p] = 1.0; // A minor
+        }
+        let l = chord_likelihoods(&c);
+        let best = (0..24).max_by(|a, b| l[*a].total_cmp(&l[*b])).unwrap();
+        assert_eq!(best, 12 + 9);
+    }
+
     const HYMN: [[usize; 3]; 12] = [
         [0, 4, 7],
         [5, 9, 0],
@@ -232,7 +405,7 @@ mod tests {
     #[test]
     fn follows_same_tempo_to_the_end() {
         let r = Arc::new(tune(&HYMN, 20));
-        let mut f = Follower::new(r.clone(), 0);
+        let mut f = notes(&r, 0);
         let mut last = None;
         for q in r.iter() {
             last = f.push(q);
@@ -246,7 +419,7 @@ mod tests {
     fn follows_slower_playing() {
         let r = Arc::new(tune(&HYMN, 20));
         let live = tune(&HYMN, 26); // 30% slower
-        let mut f = Follower::new(r.clone(), 0);
+        let mut f = notes(&r, 0);
         let mut at_half = None;
         let mut last = None;
         for (k, q) in live.iter().enumerate() {
@@ -265,8 +438,8 @@ mod tests {
         let r = Arc::new(tune(&HYMN, 20));
         let up: Vec<[usize; 3]> = HYMN.iter().map(|c| c.map(|p| (p + 2) % 12)).collect();
         let live = tune(&up, 20);
-        let mut plain = Follower::new(r.clone(), 0);
-        let mut shifted = Follower::new(r.clone(), 2);
+        let mut plain = notes(&r, 0);
+        let mut shifted = notes(&r, 2);
         let (mut a, mut b) = (None, None);
         for q in &live {
             a = plain.push(q);
@@ -280,7 +453,7 @@ mod tests {
     fn unrelated_music_has_low_confidence() {
         let r = Arc::new(tune(&HYMN, 20));
         let other = tune(&[[1, 6, 10], [3, 8, 11], [1, 4, 8]], 80);
-        let mut f = Follower::new(r, 0);
+        let mut f = notes(&r, 0);
         let mut last = None;
         for q in &other {
             last = f.push(q);
@@ -293,7 +466,7 @@ mod tests {
         let r = Arc::new(tune(&HYMN, 20));
         let mut live = vec![[0.0; 12]; 30];
         live.extend(r.iter().copied());
-        let mut f = Follower::new(r.clone(), 0);
+        let mut f = notes(&r, 0);
         let mut last = None;
         for q in &live {
             last = f.push(q);
