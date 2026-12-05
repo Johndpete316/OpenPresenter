@@ -70,7 +70,7 @@ struct ListenArgs {
     matching: Match,
     /// Keep one reference per slide name (verse: Verse 1, Verse 2, ...) or one per
     /// part (part: all verses share one).
-    #[arg(long, value_enum, default_value_t = RefsPer::Part)]
+    #[arg(long, value_enum, default_value_t = RefsPer::Verse)]
     refs_per: RefsPer,
     /// Confidence needed to auto-advance: 0.92 or 92 (percent). Lowest allowed 50.
     #[arg(long, default_value_t = 0.95)]
@@ -102,7 +102,7 @@ struct ReplayArgs {
     matching: Match,
     /// Keep one reference per slide name (verse: Verse 1, Verse 2, ...) or one per
     /// part (part: all verses share one).
-    #[arg(long, value_enum, default_value_t = RefsPer::Part)]
+    #[arg(long, value_enum, default_value_t = RefsPer::Verse)]
     refs_per: RefsPer,
     /// Save the references this replay learns into this folder (to build them up
     /// over several recorded runs).

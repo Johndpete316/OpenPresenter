@@ -32,7 +32,8 @@ For a mixer channel other than a mono mix, add `--channel 1` (or 2, ...). `oplis
 - Each live slide is one pass of a verse or chorus (one verse per slide).
 - The first time a part of a hymn ends with the operator going to the next slide, that pass is learned as the reference for that part ("verse", "chorus", by the slide's group name).
 - Later passes of the same part are followed against the reference (chroma features and online time warping, also trying one and two semitones up), and when the music reaches the end it logs **SUGGEST**. It doesn't need to know which verse it is.
-- References are saved after the service, so next time a hymn is sung its first verse can be followed too.
+- Every pass is kept under its slide name (Verse 1, Verse 2, Refrain 1...), and a pass is followed against all passes of its part; the best match wins. So verse 3 can be compared with verse 2 from today and verse 3 from last week (same words). `--refs-per part` goes back to one shared reference per part.
+- References are saved after the service (if you say yes), so next time a hymn is sung its first verse can be followed too.
 - Silence never counts as a match: a suggestion needs real sound in this pass (at least half as much as in the reference) and some sound in the last 3 s. Passes that are mostly silence (a title slide left up while nobody plays) aren't learned, and saved references like that are ignored.
 - It never suggests moving onto a blank slide or out of the song (into the next item). Holds, repeats and endings vary week to week, so those stay with the operator. Older recordings without next-slide information assume the usual "last verse, then blank" ending.
 ## Auto-advance
@@ -62,7 +63,8 @@ oplisten replay "Documents\OpenPresenter Listen\2026-12-06 103000"
 ```
 Runs the listener again over a recorded session (same audio, same slide changes) and writes a new `replay <time>` folder inside it. That's how the algorithm gets tuned on real services without another Sunday.
 ## Limits of this version
-- Hymns are matched to references by presentation title, and parts by group name ("Verse 1" and "Verse 3" are the same part).
+- Hymns are matched to references by presentation title, and parts by group name ("Verse 1" and "Verse 3" are the same part, each with its own pass).
+- Replays on 7 runs of And Can It Be (2026-12-05): per-verse references raised late-verse confidence from about 72-80% to 84-89% within a run; building them up across runs raised it to 86-95%. Those runs replayed the same home recording, so the across-run gain is optimistic. `--match chords` was tried and was worse on both timing and confidence.
 - A part sung for the first time in a service, with no saved reference, only gets learned, not followed.
 - Suggestions are logged from 0.5 s before the end of the learned pass (the operator's change point). On the first recordings some passes ended up to 0.8 s short of it and got no suggestion.
 - First real test (2026-12-05, three recorded services with singing in the feed): 10 suggestions, 6 within 1.2 s of the operator. Of the 4 that came 4-15 s early, 3 were on the last part before the blank slide, which is no longer suggested; the fourth (a refrain sung twice, 92%) is below the 95% auto threshold. Auto-advance itself is tested against OpenPresenter's real remote server, not yet on a Sunday.
