@@ -64,7 +64,7 @@ struct ListenArgs {
     /// Advance the slides when a suggestion is at least --threshold confident.
     #[arg(long)]
     auto: bool,
-    /// Confidence needed to auto-advance, 0.5-1.
+    /// Confidence needed to auto-advance: 0.92 or 92 (percent). Lowest allowed 50.
     #[arg(long, default_value_t = 0.95)]
     threshold: f32,
     /// Don't save references learned in this run (no question at the end).
@@ -186,7 +186,12 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         println!("Not reading slide changes: the recording will have no suggestions.");
     }
     let can_auto = remote.is_some();
-    let threshold = a.threshold.clamp(0.5, 1.0);
+    let threshold = if a.threshold > 1.0 {
+        a.threshold / 100.0
+    } else {
+        a.threshold
+    }
+    .clamp(0.5, 1.0);
     let mut auto = a.auto;
     if auto && !can_auto {
         return Err("--auto needs the remote (it advances through it)".into());

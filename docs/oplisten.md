@@ -36,7 +36,7 @@ For a mixer channel other than a mono mix, add `--channel 1` (or 2, ...). `oplis
 - It never suggests moving onto a blank slide or out of the song (into the next item). Holds, repeats and endings vary week to week, so those stay with the operator. Older recordings without next-slide information assume the usual "last verse, then blank" ending.
 ## Auto-advance
 Off unless asked for (`--auto`, the start-up question, or **a** + Enter while running). When a suggestion comes in, it advances only if all of these hold:
-- confidence is at least the threshold (95%; `--threshold 0.9` changes it),
+- confidence is at least the threshold (default 95%; `--threshold 92` or `--threshold 0.92` lowers it, 50 at the lowest),
 - the output isn't frozen or blanked,
 - at least 3 s since its last auto-advance,
 - right before sending, it reads the live slide again: still the slide it was following, and the next slide is still the suggested one (if the operator already moved, it does nothing).
