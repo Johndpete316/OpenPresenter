@@ -29,6 +29,51 @@ pub struct Settings {
     pub view: ViewSettings,
     pub integrations: IntegrationSettings,
     pub updates: UpdateSettings,
+    pub listen: ListenSettings,
+}
+
+/// Audio follow (Settings → Audio follow): oplisten listens to the piano and can
+/// advance hymn slides at the end of each verse. Off unless turned on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListenSettings {
+    /// Show the Listen and Auto buttons on the toolbar.
+    pub enabled: bool,
+    /// Audio input name (`None` = the system's default input).
+    pub device: Option<String>,
+    /// Input channel, 1-based; 0 mixes all channels.
+    pub channel: u16,
+    /// Start listening when OpenPresenter starts.
+    pub listen_on_start: bool,
+    /// Auto-advance is on when listening starts.
+    pub auto_on_start: bool,
+    /// Confidence (0.5–1.0) a suggestion needs for an auto-advance.
+    pub threshold: f32,
+    /// Show the confidence percentage on the toolbar.
+    pub show_confidence: bool,
+    /// Keep each run's recording and logs.
+    pub keep_recordings: bool,
+    /// Save what was learned (references) for next time.
+    pub learn: bool,
+    /// Where recordings and references go (`None` = Documents\OpenPresenter Listen).
+    pub folder: Option<PathBuf>,
+}
+
+impl Default for ListenSettings {
+    fn default() -> Self {
+        ListenSettings {
+            enabled: false,
+            device: None,
+            channel: 0,
+            listen_on_start: false,
+            auto_on_start: false,
+            threshold: 0.95,
+            show_confidence: true,
+            keep_recordings: true,
+            learn: true,
+            folder: None,
+        }
+    }
 }
 
 /// Updates from GitHub Releases (Settings → General).
@@ -272,6 +317,8 @@ pub struct KeyBindings {
     /// Toggles Freeze / Blank.
     pub freeze: Vec<String>,
     pub blank: Vec<String>,
+    /// Turns audio follow's auto-advance on and off (while listening).
+    pub listen_auto: Vec<String>,
 }
 
 impl Default for KeyBindings {
@@ -286,11 +333,17 @@ impl Default for KeyBindings {
             clear_all: v(&["F1", ".", "b", "Clear"]),
             freeze: v(&["F4"]),
             blank: v(&["F5"]),
+            listen_auto: v(&["F6"]),
         }
     }
 }
 
 impl KeyBindings {
+    /// The key turns auto-advance on or off (handled by the app, not the core).
+    pub fn is_listen_auto(&self, key: &str) -> bool {
+        self.listen_auto.iter().any(|k| k.eq_ignore_ascii_case(key))
+    }
+
     /// The command bound to a key name, if any.
     pub fn command_for(&self, key: &str) -> Option<Command> {
         let hit = |list: &[String]| list.iter().any(|k| k.eq_ignore_ascii_case(key));

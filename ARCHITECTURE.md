@@ -68,6 +68,7 @@ pro6, doc, render ─────► pp6tool (pp6tool.exe)
 | `web` | Phone remote: server, PIN auth, WebSocket pushes, slide images | `opcore`, `render` |
 | `app` | The program: windows, event loop, operator UI, editor, output thread, workers | all of the above |
 | `pp6tool` | CLI: library report, round-trip check, bulk rescale, render to PNG, convert | `pro6`, `doc`, `render` |
+| `listen` | `oplisten.exe`: listens to the piano feed, records it, and suggests (or makes) slide changes. A separate program: standalone it uses the phone remote; inside OpenPresenter the app runs it in pipe mode from a non-critical bridge thread (`app/src/listen.rs`) and advances through `Command::AutoAdvance`. The app doesn't link it ([`docs/oplisten.md`](docs/oplisten.md)) | — |
 
 `pro6`, `doc`, `opcore` and `render` build and test with no window, GPU or mpv, which is
 why most behaviour is covered by plain `cargo test`.

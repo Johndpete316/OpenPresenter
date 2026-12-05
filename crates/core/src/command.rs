@@ -135,4 +135,12 @@ pub enum Command {
     /// Auto-advance the live (or selected) presentation using its stored slide timing.
     StartLoop,
     StopLoop,
+    /// Audio follow's advance: move the live presentation from play-order position
+    /// `from` to `to`, but only if that is still exactly what Next would do (the
+    /// operator hasn't moved, frozen or blanked since). Otherwise it does nothing.
+    AutoAdvance {
+        presentation: PathBuf,
+        from: usize,
+        to: usize,
+    },
 }
