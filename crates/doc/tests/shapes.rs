@@ -145,3 +145,134 @@ fn background_scale_code_0_stretches() {
         Fit::Stretch
     );
 }
+
+/// Changing the canvas (an all-slides theme with another size) scales shapes like
+/// everything else: frame, path points, line width and corner radius. A `.pro6` save
+/// writes the new geometry.
+#[test]
+fn canvas_rescale_scales_shapes_and_saves_them() {
+    let (mut d, _) = load();
+    if let Element::Pro6(p) = &mut d.groups[0].slides[0].elements[0] {
+        p.shape.as_mut().unwrap().corner_radius = 40.0;
+    }
+    let tri_before = shape(&d, 1).clone();
+    doc::theme::rescale(
+        &mut d,
+        doc::CanvasSize {
+            width: 960,
+            height: 540,
+        },
+    );
+    let rect = shape(&d, 0);
+    assert_eq!((rect.frame.x, rect.frame.width), (50.0, 200.0));
+    assert_eq!(rect.stroke.unwrap().width, 10.0);
+    assert_eq!(rect.corner_radius, 20.0);
+    let (ShapePath::Bezier { points, .. }, ShapePath::Bezier { points: before, .. }) =
+        (&shape(&d, 1).path, &tri_before.path)
+    else {
+        panic!("triangle path")
+    };
+    assert_eq!(points[1].point, (650.0, 50.0));
+    assert_eq!(
+        points[1].front,
+        (before[1].front.0 / 2.0, before[1].front.1 / 2.0)
+    );
+
+    let (_, xml) = load();
+    let mut d = doc::from_pro6(pro6::parse_str(&xml, &path()).unwrap());
+    doc::theme::rescale(
+        &mut d,
+        doc::CanvasSize {
+            width: 960,
+            height: 540,
+        },
+    );
+    let written = pro6::write_string(&doc::to_pro6(&d).unwrap());
+    assert!(written.contains(r#"point="{650, 50}""#), "points scaled");
+    assert!(
+        written.contains(r#"hint="double">10<"#),
+        "line width scaled"
+    );
+    let back = doc::from_pro6(pro6::parse_str(&written, &path()).unwrap());
+    for i in 0..3 {
+        assert_eq!(
+            shape(&back, i),
+            shape(&d, i),
+            "shape {i} reads back as saved"
+        );
+    }
+}
+
+/// Rounded text boxes keep their look when the canvas changes size.
+#[test]
+fn canvas_rescale_scales_text_box_corner_radius() {
+    let canvas = doc::CanvasSize {
+        width: 1920,
+        height: 1080,
+    };
+    let mut d = doc::Theme::plain(canvas).to_document();
+    let Some(Element::Text(t)) = d.groups[0].slides[0].elements.first_mut() else {
+        panic!("no text box")
+    };
+    t.corner_radius = 60.0;
+    doc::theme::rescale(
+        &mut d,
+        doc::CanvasSize {
+            width: 960,
+            height: 540,
+        },
+    );
+    let t = d.groups[0].slides[0].text_boxes().next().unwrap();
+    assert_eq!(t.corner_radius, 30.0);
+}
+
+/// A background picture flipped in the `.pro6` is read flipped (and drawn so), also
+/// from a `.opres` saved before flips were kept.
+#[test]
+fn flipped_background_images_are_read_and_filled_in_for_older_files() {
+    let xml = std::fs::read_to_string(path()).unwrap().replacen(
+        r#"flippedHorizontally="false" flippedVertically="false""#,
+        r#"flippedHorizontally="true" flippedVertically="false""#,
+        1,
+    );
+    let d = doc::from_pro6(pro6::parse_str(&xml, &path()).unwrap());
+    let bg = d.groups[0].slides[1].background_image.as_ref().unwrap();
+    assert!(bg.flip_h && !bg.flip_v);
+    assert_eq!(pro6::write_string(&doc::to_pro6(&d).unwrap()), xml);
+
+    let mut v = serde_json::to_value(&d).unwrap();
+    let bgv = v["groups"][0]["slides"][1]["background_image"]
+        .as_object_mut()
+        .unwrap();
+    assert!(bgv.remove("flip_h").is_some());
+    let old = doc::file::from_json(&serde_json::to_vec(&v).unwrap(), &d.path).unwrap();
+    assert!(
+        old.groups[0].slides[1]
+            .background_image
+            .as_ref()
+            .unwrap()
+            .flip_h
+    );
+}
+
+/// A `.opres` saved when `scaleBehavior="3"` images weren't understood holds them as
+/// raw `.pro6` elements: opening it draws them, under the same ID.
+#[test]
+fn older_opres_raw_images_become_images_again() {
+    let (d, xml) = load();
+    let band = d.groups[0].slides[1].images().next().unwrap().clone();
+    let mut v = serde_json::to_value(&d).unwrap();
+    let els = v["groups"][0]["slides"][1]["elements"]
+        .as_array_mut()
+        .unwrap();
+    let i = els.iter().position(|e| e["type"] == "image").unwrap();
+    els[i] = serde_json::json!({
+        "type": "pro6",
+        "uuid": "e0000000-0006-4000-8000-000000000004",
+        "kind": "RVImageElement",
+        "src": band.src,
+    });
+    let old = doc::file::from_json(&serde_json::to_vec(&v).unwrap(), &d.path).unwrap();
+    assert_eq!(old.groups, d.groups);
+    assert_eq!(pro6::write_string(&doc::to_pro6(&old).unwrap()), xml);
+}

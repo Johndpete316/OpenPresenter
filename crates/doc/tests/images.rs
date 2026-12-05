@@ -218,6 +218,8 @@ fn set_as_background_is_one_step_and_removes_the_element() {
                     media: i.media.clone(),
                     fit: Fit::Fill,
                     adjust: Adjust::default(),
+                    flip_h: false,
+                    flip_v: false,
                 }),
             },
         ],

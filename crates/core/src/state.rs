@@ -22,6 +22,17 @@ pub struct Live {
     /// arrangement (it stays on screen; Next goes to the arrangement's first slide).
     pub position: Option<usize>,
     pub slide: SlideRef,
+    /// The saved document `order` was made from, when it isn't `doc`: the live slide
+    /// was deleted and the presentation saved, so `doc` (the old version) stays on
+    /// screen while Next steps through the saved one.
+    pub order_doc: Option<Arc<Document>>,
+}
+
+impl Live {
+    /// The document `order` indexes (the one Next and Previous show slides from).
+    pub fn order_doc(&self) -> &Arc<Document> {
+        self.order_doc.as_ref().unwrap_or(&self.doc)
+    }
 }
 
 /// A running auto-advance loop (see `Command::StartLoop`).
@@ -194,7 +205,7 @@ impl ShowState {
             self.item(c.item).filter(|it| it.path == c.path)?
         } else {
             if let Some(n) = crate::order::next_enabled(&l.order, l.position) {
-                return Some((l.path.clone(), l.doc.clone(), n, l.order[n].flat));
+                return Some((l.path.clone(), l.order_doc().clone(), n, l.order[n].flat));
             }
             let at = self.playlist_ref_of(&l.path)?;
             self.playlists[at.playlist]
