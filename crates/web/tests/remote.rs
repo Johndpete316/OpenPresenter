@@ -340,6 +340,38 @@ async fn websocket_pushes_state_and_rejects_without_session() {
     drop(remote); // stops the server cleanly
 }
 
+/// The QR code's link logs a phone straight in, then gets the token out of the URL.
+#[tokio::test]
+async fn qr_link_logs_in_and_new_pin_retires_it() {
+    let (_core, _watch, remote) = start();
+    let url = remote.url().to_owned();
+    let join = remote.join_url();
+    assert!(join.starts_with(&format!("{url}/join?t=")), "{join}");
+    assert!(!join.contains(&format!("={}", remote.pin())));
+    let path = join.trim_start_matches(&url).to_owned();
+
+    let r = http(&url, "GET", &path, None, None).await;
+    assert_eq!(r.status, 303);
+    let h = r.headers.to_ascii_lowercase();
+    assert!(h.lines().any(|l| l.trim() == "location: /"), "{h}");
+    assert!(h.contains("referrer-policy: no-referrer"));
+    let cookie = cookie_from(&r);
+    assert_eq!(
+        http(&url, "GET", "/api/state", Some(&cookie), None)
+            .await
+            .status,
+        200
+    );
+
+    // A wrong or retired token gets the PIN page.
+    let r = http(&url, "GET", "/join?t=0123", None, None).await;
+    assert_eq!(r.status, 401);
+    assert!(r.body.contains("Enter the PIN instead"));
+    remote.regenerate_pin();
+    assert_eq!(http(&url, "GET", &path, None, None).await.status, 401);
+    assert_ne!(remote.join_url(), join);
+}
+
 /// A phone that sleeps leaves its socket half-open; the heartbeat (a ping, plus a
 /// text message the page can see) is how both ends find out.
 #[tokio::test]

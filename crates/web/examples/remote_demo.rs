@@ -68,5 +68,6 @@ fn main() {
         });
     }
     println!("{}  PIN {}", remote.url(), remote.pin());
+    println!("QR link: {}", remote.join_url());
     std::thread::park();
 }

@@ -17,6 +17,9 @@ struct Failures {
 
 pub struct Auth {
     pin: String,
+    /// Secret in the QR code's link: logs a phone in like the PIN. Long and random,
+    /// so it can't be guessed; replaced (with the PIN) by [`Auth::regenerate`].
+    join_token: String,
     pin_length: u8,
     sessions: HashSet<String>,
     failures: HashMap<IpAddr, Failures>,
@@ -73,6 +76,7 @@ impl Auth {
     pub fn new(pin_length: u8) -> Auth {
         Auth {
             pin: new_pin(pin_length),
+            join_token: new_token(),
             pin_length,
             sessions: HashSet::new(),
             failures: HashMap::new(),
@@ -83,9 +87,14 @@ impl Auth {
         &self.pin
     }
 
-    /// New PIN; every phone has to log in again.
+    pub fn join_token(&self) -> &str {
+        &self.join_token
+    }
+
+    /// New PIN (and QR code); every phone has to log in again.
     pub fn regenerate(&mut self) {
         self.pin = new_pin(self.pin_length);
+        self.join_token = new_token();
         self.sessions.clear();
         self.failures.clear();
     }
@@ -99,6 +108,18 @@ impl Auth {
     }
 
     pub fn login(&mut self, ip: IpAddr, pin: &str, now: Instant) -> LoginResult {
+        let right = same(pin.trim(), &self.pin);
+        self.attempt(ip, right, now)
+    }
+
+    /// Log in with the token from the QR code. Wrong tokens count towards the same
+    /// lockout as wrong PINs.
+    pub fn join(&mut self, ip: IpAddr, token: &str, now: Instant) -> LoginResult {
+        let right = same(token.trim(), &self.join_token);
+        self.attempt(ip, right, now)
+    }
+
+    fn attempt(&mut self, ip: IpAddr, right: bool, now: Instant) -> LoginResult {
         let f = self.failures.entry(ip).or_insert(Failures {
             count: 0,
             locked_until: None,
@@ -112,7 +133,7 @@ impl Auth {
             }
             f.locked_until = None;
         }
-        if same(pin.trim(), &self.pin) {
+        if right {
             self.failures.remove(&ip);
             let token = new_token();
             self.sessions.insert(token.clone());
@@ -187,6 +208,33 @@ mod tests {
         a.regenerate();
         assert!(!a.is_session(&token), "new PIN logs everyone out");
         assert_ne!(a.pin(), "");
+    }
+
+    #[test]
+    fn join_token_logs_in_until_regenerated() {
+        let mut a = Auth::new(4);
+        let ip: IpAddr = "192.168.1.60".parse().unwrap();
+        let now = Instant::now();
+        let t = a.join_token().to_owned();
+        assert_eq!(t.len(), 32);
+        let LoginResult::Ok(s) = a.join(ip, &t, now) else {
+            panic!("join")
+        };
+        assert!(a.is_session(&s));
+        assert!(matches!(
+            a.join(ip, "nope", now),
+            LoginResult::WrongPin { attempts_left: 4 }
+        ));
+        // The PIN is not a join token, and vice versa.
+        let pin = a.pin().to_owned();
+        assert!(matches!(
+            a.join(ip, &pin, now),
+            LoginResult::WrongPin { .. }
+        ));
+        assert!(matches!(a.login(ip, &t, now), LoginResult::WrongPin { .. }));
+        a.regenerate();
+        assert_ne!(a.join_token(), t);
+        assert!(matches!(a.join(ip, &t, now), LoginResult::WrongPin { .. }));
     }
 
     #[test]
