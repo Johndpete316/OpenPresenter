@@ -187,14 +187,16 @@ const wide = matchMedia('(min-width: 900px) and (min-height: 500px)');
 
 function setStatus(t, ok) { $('status').textContent = t; $('status').className = ok ? '' : 'off'; }
 // Commands go over plain HTTP. Not retried (a Next that did arrive must not run
-// twice); a timeout so a tap on a dead connection says so instead of hanging.
+// twice); a timeout so a tap on a dead connection says so instead of hanging. A
+// timeout doesn't mean it failed (it may have reached the program), so the operator
+// is asked to check the preview rather than to tap again.
 async function post(path) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 5000);
   try {
     const r = await fetch(path, { method: 'POST', signal: ctl.signal });
     if (r.status === 401) location.reload();
-  } catch (e) { setStatus('not connected · tap again', false); wake(); }
+  } catch (e) { setStatus('no reply · check the slide', false); wake(); }
   finally { clearTimeout(t); }
 }
 function cmd(name) { if (navigator.vibrate) navigator.vibrate(10); post('/api/cmd/' + name); }

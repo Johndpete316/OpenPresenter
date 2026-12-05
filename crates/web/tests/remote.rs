@@ -316,7 +316,11 @@ async fn websocket_pushes_state_and_rejects_without_session() {
     wait(&watch, |s| s.live.is_some());
     let pushed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let tokio_tungstenite::tungstenite::Message::Text(msg) =
+                ws.next().await.unwrap().unwrap()
+            else {
+                continue; // ping/pong frames
+            };
             if msg.starts_with(r#"{"playlists""#) || msg == web::HEARTBEAT_JSON {
                 continue; // the playlists message, or a heartbeat
             }
