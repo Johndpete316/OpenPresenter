@@ -283,3 +283,60 @@ fn replay_command_reproduces_a_session() {
     assert!(labels.contains("LIVE Verse 2 (2/3) | Test Hymn"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn silence_never_suggests() {
+    // The title slide is learned while the pianist plays only a short intro chord,
+    // the rest is silence. Next time the title is up and nothing plays at all.
+    let title = |pos: usize| LiveSlide {
+        id: "p1".into(),
+        title: "Test Hymn".into(),
+        group: "Title".into(),
+        position: pos,
+        total: 3,
+        next: Some(listen::engine::NextSlide {
+            position: 2,
+            has_text: true,
+        }),
+        next_known: true,
+        held: false,
+    };
+    let verse = LiveSlide {
+        group: "Verse 1".into(),
+        position: 2,
+        next: None,
+        ..title(2)
+    };
+    let mut audio = Vec::new();
+    let mut seed = 3;
+    // First time: 12 s of title with 2 s of music in it, then the verse.
+    silence(1.0, &mut audio);
+    render(&VERSE[..2], 0.75, 0, &mut audio, &mut seed);
+    silence(9.5, &mut audio);
+    let second = audio.len() as f64 / f64::from(RATE);
+    // Second time: 30 s of title in complete silence.
+    silence(30.0, &mut audio);
+    let mut e = Engine::new(RATE, Refs::default());
+    e.push_live(0.0, Some(title(1)));
+    e.push_live(12.0, Some(verse.clone()));
+    e.push_live(second, Some(title(1)));
+    let mut events = Vec::new();
+    for chunk in audio.chunks(3000) {
+        events.extend(e.push_samples(chunk));
+    }
+    events.extend(e.finish());
+    let suggestions: Vec<_> = events
+        .iter()
+        .filter(|ev| matches!(ev, Event::Suggest { .. }))
+        .collect();
+    assert!(suggestions.is_empty(), "{suggestions:?}");
+    // And a mostly silent title isn't learned in the first place.
+    let segs: Vec<_> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            Event::Segment(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(!segs[0].learned, "{:?}", segs[0]);
+}

@@ -29,6 +29,14 @@ const MIN_HEARD: f32 = 0.6;
 /// reference ends where the operator advanced, which varies a little from pass to
 /// pass; on the first real recordings some passes stopped 0.2-0.8 s short of it.
 const END_LEAD_S: f64 = 0.5;
+/// Silence gate: a suggestion needs at least this share of the reference's sound
+/// to have been heard in this pass, and some sound within the last few seconds.
+/// Without it, silence "matches" a reference that is mostly silence (a title slide
+/// learned while nobody played) and the follower walks through it on time alone.
+const MIN_SOUND: f64 = 0.5;
+const RECENT_SOUND_S: f64 = 3.0;
+/// A pass is only learned as a reference if at least this share of it has sound.
+const LEARN_MIN_SOUND: f64 = 0.4;
 /// Suggestions below this confidence aren't logged at all.
 pub const MIN_CONFIDENCE: f32 = 0.15;
 /// A status line every this-many seconds.
@@ -241,6 +249,15 @@ impl Refs {
                     .ok()
                     .and_then(|s| serde_json::from_str(&s).ok());
                 match r {
+                    Some(r)
+                        if (r.frames.iter().filter(|c| !is_silent(c)).count() as f64)
+                            < LEARN_MIN_SOUND * r.frames.len() as f64 =>
+                    {
+                        notes.push(format!(
+                            "ignored reference {} / {}: it's mostly silence",
+                            r.title, r.kind
+                        ));
+                    }
                     Some(r) if r.sample_rate == sample_rate && r.hop == HOP => {
                         refs.map.insert(
                             (r.title.clone(), r.kind.clone()),
@@ -331,6 +348,11 @@ struct Open {
     followers: Vec<Follower>,
     reference: Option<String>,
     suggestion: Option<(f64, f32)>,
+    /// Frames with sound (not silence) in the reference, and heard so far.
+    ref_sound: usize,
+    sound: usize,
+    /// When sound was last heard.
+    last_sound: f64,
 }
 
 impl Open {
@@ -490,15 +512,16 @@ impl Engine {
         self.live = slide.clone();
         if let Some(s) = slide {
             let kind = s.kind();
-            let (followers, reference) = match self.refs.get(&s.title, &kind) {
+            let (followers, reference, ref_sound) = match self.refs.get(&s.title, &kind) {
                 Some((frames, source, _)) => (
                     SHIFTS
                         .iter()
                         .map(|&sh| Follower::new(frames.clone(), sh))
                         .collect(),
                     Some(source),
+                    frames.iter().filter(|c| !is_silent(c)).count(),
                 ),
-                None => (Vec::new(), None),
+                None => (Vec::new(), None, 0),
             };
             self.open = Some(Open {
                 slide: s,
@@ -508,6 +531,9 @@ impl Engine {
                 followers,
                 reference,
                 suggestion: None,
+                ref_sound,
+                sound: 0,
+                last_sound: f64::NEG_INFINITY,
             });
         }
     }
@@ -521,7 +547,8 @@ impl Engine {
         let learned = learnable
             && !fresh
             && (LEARN_MIN_S..=LEARN_MAX_S).contains(&dur)
-            && o.frames.iter().any(|c| c.iter().any(|v| *v != 0.0));
+            && o.frames.iter().filter(|c| !is_silent(c)).count() as f64
+                >= LEARN_MIN_SOUND * o.frames.len() as f64;
         let progress_at_end = o.best().map(|(_, p)| p.progress);
         let seg = Segment {
             title: o.slide.title.clone(),
@@ -554,6 +581,10 @@ impl Engine {
         let mut status_conf = None;
         if let Some(o) = self.open.as_mut() {
             o.frames.push(fr.chroma);
+            if !is_silent(&fr.chroma) {
+                o.sound += 1;
+                o.last_sound = t;
+            }
             for f in &mut o.followers {
                 f.push(&fr.chroma);
             }
@@ -567,6 +598,9 @@ impl Engine {
                     && heard >= MIN_HEARD
                     && p.index + end_frames + 1 >= len
                     && p.confidence() >= MIN_CONFIDENCE
+                    && o.sound > 0
+                    && o.sound as f64 >= MIN_SOUND * o.ref_sound as f64
+                    && t - o.last_sound <= RECENT_SOUND_S
                 {
                     let conf = p.confidence();
                     o.suggestion = Some((t, conf));
@@ -596,6 +630,10 @@ impl Engine {
             });
         }
     }
+}
+
+fn is_silent(c: &Chroma) -> bool {
+    c.iter().all(|v| *v == 0.0)
 }
 
 fn round3(v: f32) -> f32 {

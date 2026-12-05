@@ -33,6 +33,7 @@ For a mixer channel other than a mono mix, add `--channel 1` (or 2, ...). `oplis
 - The first time a part of a hymn ends with the operator going to the next slide, that pass is learned as the reference for that part ("verse", "chorus", by the slide's group name).
 - Later passes of the same part are followed against the reference (chroma features and online time warping, also trying one and two semitones up), and when the music reaches the end it logs **SUGGEST**. It doesn't need to know which verse it is.
 - References are saved after the service, so next time a hymn is sung its first verse can be followed too.
+- Silence never counts as a match: a suggestion needs real sound in this pass (at least half as much as in the reference) and some sound in the last 3 s. Passes that are mostly silence (a title slide left up while nobody plays) aren't learned, and saved references like that are ignored.
 - It never suggests moving onto a blank slide or out of the song (into the next item). Holds, repeats and endings vary week to week, so those stay with the operator. Older recordings without next-slide information assume the usual "last verse, then blank" ending.
 ## Auto-advance
 Off unless asked for (`--auto`, the start-up question, or **a** + Enter while running). When a suggestion comes in, it advances only if all of these hold:

@@ -18,12 +18,16 @@ pub const START_SLACK: usize = 46;
 pub const BAND: f32 = 1.45;
 const INF: f32 = f32::INFINITY;
 
+/// Cost of silence against silence: it lines up (better than silence against
+/// music, 1.0) but isn't evidence of the tune, so it doesn't raise confidence.
+pub const SILENCE_COST: f32 = 0.3;
+
 /// 0 for identical profiles, 1 for unrelated ones; silence matches only silence.
 pub fn cost(a: &Chroma, b: &Chroma) -> f32 {
     let za = a.iter().all(|v| *v == 0.0);
     let zb = b.iter().all(|v| *v == 0.0);
     match (za, zb) {
-        (true, true) => 0.0,
+        (true, true) => SILENCE_COST,
         (true, false) | (false, true) => 1.0,
         (false, false) => {
             let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
