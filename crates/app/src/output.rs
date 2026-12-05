@@ -16,87 +16,89 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::UserEvent;
+use crate::displays::{self, Screen};
 use crate::error::OutputError;
 use crate::gl::{self, GlParts};
 use crate::raster::RenderCmd;
 
-/// Which display to put the output on.
+/// Which screen to put the output on.
 #[derive(Debug, Clone)]
 pub enum MonitorChoice {
-    /// Display name as the OS reports it (falls back to `index` if given).
-    Name { name: String, index: Option<usize> },
-    /// Index into the list of connected displays.
+    /// The screen saved in settings (see [`displays::find`]). If it isn't connected,
+    /// another screen is chosen as for `Auto`, and the output says so.
+    Saved {
+        device: Option<String>,
+        model: Option<String>,
+        avoid: Vec<MonitorHandle>,
+    },
+    /// Index into the list of connected displays (`--monitor`).
     Index(usize),
-    /// A display that is neither `avoid` (the operator window's display) nor the
-    /// primary one. Never covers the operator's screen by surprise: if there is no
-    /// such display, the output stays off with an error.
-    Secondary { avoid: Option<MonitorHandle> },
+    /// A screen that is neither one of `avoid` (the operator window's and the stage
+    /// display's) nor the main one. Never covers the operator's screen by surprise:
+    /// if there is no such screen, the output stays off with an error.
+    Auto { avoid: Vec<MonitorHandle> },
 }
 
 pub struct OutputWindow {
     pub window: Window,
     pub tx: Sender<RenderCmd>,
     thread: Option<JoinHandle<()>>,
-    pub monitor_name: String,
+    /// The screen it is on.
+    pub screen: Screen,
+    /// The saved screen wasn't connected, so this one was chosen instead.
+    pub fallback: bool,
     /// Resolutions the output's display offers (for the settings list).
     pub resolutions: Vec<(u32, u32)>,
 }
 
-pub fn describe_monitors(event_loop: &ActiveEventLoop) -> Vec<String> {
-    let primary = event_loop.primary_monitor();
-    event_loop
-        .available_monitors()
-        .enumerate()
-        .map(|(i, m)| describe(i, &m, primary.as_ref() == Some(&m)))
-        .collect()
-}
-
-fn describe(i: usize, m: &MonitorHandle, primary: bool) -> String {
-    let s = m.size();
-    let p = m.position();
-    format!(
-        "{i}: {} {}x{} at ({}, {}){}",
-        m.name().unwrap_or_else(|| "unnamed".into()),
-        s.width,
-        s.height,
-        p.x,
-        p.y,
-        if primary { " [primary]" } else { "" }
-    )
-}
-
-fn pick_monitor(
+/// The screen for `choice`, and whether it stands in for a saved screen that isn't
+/// connected.
+pub fn pick_monitor(
     event_loop: &ActiveEventLoop,
     choice: &MonitorChoice,
-) -> Result<(usize, MonitorHandle), OutputError> {
-    let monitors: Vec<MonitorHandle> = event_loop.available_monitors().collect();
-    if monitors.is_empty() {
+) -> Result<(Screen, MonitorHandle, bool), OutputError> {
+    let (screens, handles) = displays::list(event_loop);
+    if screens.is_empty() {
         return Err(OutputError::NoMonitors);
     }
-    let not_found = |requested: usize| OutputError::MonitorNotFound {
-        requested,
-        available: describe_monitors(event_loop),
-    };
-    match choice {
-        MonitorChoice::Index(i) => monitors
-            .get(*i)
-            .cloned()
-            .map(|m| (*i, m))
-            .ok_or_else(|| not_found(*i)),
-        MonitorChoice::Name { name, index } => monitors
+    let auto = |avoid: &[MonitorHandle]| {
+        let primary = event_loop.primary_monitor();
+        handles
             .iter()
-            .position(|m| m.name().as_deref() == Some(name.as_str()))
-            .or(index.filter(|i| *i < monitors.len()))
-            .map(|i| (i, monitors[i].clone()))
-            .ok_or_else(|| not_found(index.unwrap_or(usize::MAX))),
-        MonitorChoice::Secondary { avoid } => {
-            let primary = event_loop.primary_monitor();
-            monitors
-                .iter()
-                .position(|m| Some(m) != avoid.as_ref() && Some(m) != primary.as_ref())
-                .map(|i| (i, monitors[i].clone()))
-                .ok_or(OutputError::NoSecondary)
+            .position(|m| !avoid.contains(m) && Some(m) != primary.as_ref())
+    };
+    let found = |i: usize, fallback: bool| (screens[i].clone(), handles[i].clone(), fallback);
+    match choice {
+        MonitorChoice::Index(i) => {
+            if *i < screens.len() {
+                Ok(found(*i, false))
+            } else {
+                Err(OutputError::MonitorNotFound {
+                    requested: *i,
+                    available: screens.iter().map(|s| s.details(&screens)).collect(),
+                })
+            }
         }
+        MonitorChoice::Saved {
+            device,
+            model,
+            avoid,
+        } => {
+            let saved = displays::SavedScreen {
+                device: device.as_deref(),
+                model: model.as_deref(),
+            };
+            if let Some(i) = displays::find(&screens, saved) {
+                return Ok(found(i, false));
+            }
+            let name = model.clone().or_else(|| device.clone()).unwrap_or_default();
+            auto(avoid)
+                .map(|i| found(i, true))
+                .ok_or(OutputError::ScreenMissing { name })
+        }
+        MonitorChoice::Auto { avoid } => auto(avoid)
+            .map(|i| found(i, false))
+            .ok_or(OutputError::NoSecondary),
     }
 }
 
@@ -160,12 +162,8 @@ impl OutputWindow {
         resolution: Option<(u32, u32)>,
         events: EventLoopProxy<UserEvent>,
     ) -> Result<OutputWindow, OutputError> {
-        let (index, monitor) = pick_monitor(event_loop, &choice)?;
-        let monitor_name = describe(
-            index,
-            &monitor,
-            event_loop.primary_monitor().as_ref() == Some(&monitor),
-        );
+        let (screen, monitor, fallback) = pick_monitor(event_loop, &choice)?;
+        let monitor_name = screen.name();
         let mut attrs = crate::with_icon(Window::default_attributes())
             .with_title("OpenPresenter Output")
             .with_decorations(windowed.is_some());
@@ -242,7 +240,8 @@ impl OutputWindow {
             window,
             tx,
             thread: Some(thread),
-            monitor_name,
+            screen,
+            fallback,
             resolutions,
         })
     }
@@ -271,6 +270,6 @@ impl OutputWindow {
         if matches!(self.window.fullscreen(), Some(Fullscreen::Exclusive(_))) {
             self.window.set_fullscreen(None);
         }
-        tracing::info!(monitor = %self.monitor_name, "output window closed");
+        tracing::info!(monitor = %self.screen.name(), "output window closed");
     }
 }

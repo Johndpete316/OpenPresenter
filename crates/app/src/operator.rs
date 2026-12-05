@@ -1,4 +1,5 @@
 //! The operator window: egui via egui-winit + egui_glow, on the event-loop thread.
+//! The stage display is the same kind of window (see `stage.rs`).
 #![allow(unsafe_code)] // glutin/glow setup is unsafe; confined to this module.
 
 use std::num::NonZeroU32;
@@ -38,6 +39,18 @@ impl OperatorWindow {
         let attrs = crate::with_icon(Window::default_attributes())
             .with_title("OpenPresenter")
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0));
+        Self::create_with(el, attrs, move |delay| {
+            let _ = proxy.send_event(UserEvent::Repaint(delay));
+        })
+    }
+
+    /// An egui window with `attrs`; `on_repaint` is called when egui wants a new frame
+    /// (now or after the delay).
+    pub fn create_with(
+        el: &ActiveEventLoop,
+        attrs: winit::window::WindowAttributes,
+        on_repaint: impl Fn(std::time::Duration) + Send + Sync + 'static,
+    ) -> Result<OperatorWindow, OutputError> {
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs.clone()))
             .build(el, ConfigTemplateBuilder::new(), |configs| {
@@ -79,9 +92,8 @@ impl OperatorWindow {
         });
         let egui = egui_glow::EguiGlow::new(el, gl.clone(), None, None, true);
         crate::theme::install(&egui.egui_ctx);
-        egui.egui_ctx.set_request_repaint_callback(move |info| {
-            let _ = proxy.send_event(UserEvent::Repaint(info.delay));
-        });
+        egui.egui_ctx
+            .set_request_repaint_callback(move |info| on_repaint(info.delay));
         Ok(OperatorWindow {
             window,
             ctx,

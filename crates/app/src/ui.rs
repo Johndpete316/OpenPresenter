@@ -52,8 +52,13 @@ pub enum UiAction {
     ImportPlaylist,
     /// Delete a playlist (after asking).
     DeletePlaylist(usize),
-    /// Output display chosen by description index (see `UiState::monitors`).
-    ChooseMonitor(usize),
+    /// Output screen, by index into `UiState::screens` (`None` = automatic).
+    ChooseMonitor(Option<usize>),
+    StageEnable(bool),
+    /// Stage display screen, by index into `UiState::screens`.
+    StageScreen(usize),
+    StageWindowed(bool),
+    StageLayout(opcore::StageLayout),
     /// Output display mode (`None` = the display's current one).
     SetResolution(Option<opcore::Resolution>),
     /// How background media fills the output.
@@ -145,6 +150,7 @@ pub enum SettingsTab {
     General,
     Folders,
     Keys,
+    Stage,
     Integrations,
     Log,
 }
@@ -154,7 +160,8 @@ pub struct UiState {
     pub search: String,
     pub library: LibraryIndex,
     pub library_status: String,
-    pub monitors: Vec<String>,
+    /// Connected screens and what is on them.
+    pub screens: crate::screen_map::ScreenState,
     /// Resolutions the output display offers (filled when the output opens).
     pub output_resolutions: Vec<(u32, u32)>,
     /// Media folders, scanned recursively (see `media_scan`).
@@ -725,7 +732,7 @@ fn toolbar(
                         st.settings_open = !st.settings_open;
                     }
                     remote_button(ui, st, settings, actions);
-                    display_button(ui, st, settings, actions);
+                    display_button(ui, st, show, settings, actions);
                     let on = show.output_enabled;
                     let out = tool_button(
                         ui,
@@ -780,11 +787,30 @@ fn toolbar_gap(ui: &mut egui::Ui) {
 
 fn display_button(
     ui: &mut egui::Ui,
-    st: &UiState,
+    st: &mut UiState,
+    show: &ShowState,
     settings: &Settings,
     actions: &mut Vec<UiAction>,
 ) {
-    let current = settings.output.monitor_name.clone();
+    let sc = &st.screens;
+    let name = |i: Option<usize>| {
+        i.and_then(|i| sc.screens.iter().find(|s| s.index == i))
+            .map(crate::displays::Screen::name)
+    };
+    let mut tip = format!(
+        "Audience output: {}",
+        name(sc.audience).unwrap_or_else(|| "not showing".into())
+    );
+    if settings.stage.enabled {
+        tip.push_str(&format!(
+            "\nStage display: {}",
+            if settings.stage.windowed && sc.stage_open {
+                "in a window".into()
+            } else {
+                name(sc.stage).unwrap_or_else(|| "not showing".into())
+            }
+        ));
+    }
     let resp = tool_button(
         ui,
         icon::PROJECTOR_SCREEN,
@@ -793,23 +819,17 @@ fn display_button(
         false,
         true,
     )
-    .on_hover_text(format!(
-        "Output display: {}",
-        current.as_deref().unwrap_or("automatic")
-    ));
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(300.0);
-        ui.label(RichText::new("Show the output on").strong());
-        if st.monitors.is_empty() {
-            ui.label(RichText::new("No displays found").weak());
-        }
-        for (i, m) in st.monitors.iter().enumerate() {
-            let selected = current.as_deref().is_some_and(|c| m.contains(c));
-            if ui.selectable_label(selected, m).clicked() {
-                actions.push(UiAction::ChooseMonitor(i));
-            }
-        }
-    });
+    .on_hover_text(tip);
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(390.0);
+            ui.label(RichText::new("Audience output").strong());
+            crate::screen_map::audience_picker(ui, st, settings, show.output_enabled, actions);
+            ui.separator();
+            ui.label(RichText::new("Stage display").strong());
+            crate::screen_map::stage_picker(ui, st, settings, actions, true);
+        });
 }
 
 fn remote_button(
@@ -2356,6 +2376,7 @@ fn settings_window(
                     (SettingsTab::General, "General"),
                     (SettingsTab::Folders, "Folders"),
                     (SettingsTab::Keys, "Keys"),
+                    (SettingsTab::Stage, "Stage"),
                     (SettingsTab::Integrations, "Integrations"),
                     (SettingsTab::Log, "Log"),
                 ] {
@@ -2367,6 +2388,11 @@ fn settings_window(
                 SettingsTab::General => settings_general(ui, st, show, settings, actions),
                 SettingsTab::Folders => settings_folders(ui, st, settings, actions),
                 SettingsTab::Keys => settings_keys(ui, st, settings),
+                SettingsTab::Stage => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        crate::screen_map::stage_settings(ui, st, settings, actions);
+                    });
+                }
                 SettingsTab::Integrations => {
                     crate::editor::scripture::settings(ui, st, settings, actions);
                 }
@@ -2395,21 +2421,8 @@ fn settings_general(
     if ui.checkbox(&mut on, "Output enabled").changed() {
         actions.push(UiAction::Core(Command::OutputEnable(on)));
     }
-    let current = settings
-        .output
-        .monitor_name
-        .clone()
-        .unwrap_or_else(|| "automatic (not the operator's display)".into());
-    egui::ComboBox::from_id_salt("settings-monitor")
-        .selected_text(current)
-        .width(380.0)
-        .show_ui(ui, |ui| {
-            for (i, m) in st.monitors.iter().enumerate() {
-                if ui.selectable_label(false, m).clicked() {
-                    actions.push(UiAction::ChooseMonitor(i));
-                }
-            }
-        });
+    ui.label("Screen");
+    crate::screen_map::audience_picker(ui, st, settings, show.output_enabled, actions);
     let res_label = |r: Option<opcore::Resolution>| match r {
         Some(r) => format!("{} × {}", r.width, r.height),
         None => "Display's current setting".into(),

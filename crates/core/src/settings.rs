@@ -24,6 +24,7 @@ pub struct Settings {
     /// mpv audio device name (`None` = system default). Used from M5.
     pub audio_device: Option<String>,
     pub web: WebSettings,
+    pub stage: StageSettings,
     pub editor: EditorSettings,
     pub view: ViewSettings,
     pub integrations: IntegrationSettings,
@@ -145,8 +146,14 @@ pub struct OutputSettings {
     pub enabled: bool,
     /// Display name as reported by the OS (preferred, survives re-plugging).
     pub monitor_name: Option<String>,
-    /// Fallback display index when the name isn't found.
+    /// Fallback display index when the name isn't found. Only read from older
+    /// settings files: a position in the list can be the operator's screen after a
+    /// change, so it is no longer used to find the output's screen.
     pub monitor_index: Option<usize>,
+    /// The display's model name as the OS reports it ("DELL U2415"), so a display
+    /// Windows renumbers (another port, re-plugged) is still found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor_model: Option<String>,
     /// Switch the output display to this mode while the output is open
     /// (`None` = leave the display as Windows has it).
     pub resolution: Option<Resolution>,
@@ -192,9 +199,62 @@ impl Default for OutputSettings {
             enabled: true,
             monitor_name: None,
             monitor_index: None,
+            monitor_model: None,
             resolution: None,
             media_scaling: MediaScaling::Fill,
             slide_scaling: SlideScaling::Fit,
+        }
+    }
+}
+
+/// Stage display: a confidence monitor for the people on stage, on its own screen,
+/// showing the live slide's text, the next slide, a clock and the slide notes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageSettings {
+    pub enabled: bool,
+    /// The screen it goes on (OS device name and model name, as for the output).
+    /// There is no automatic choice: with none chosen it stays off.
+    pub monitor_name: Option<String>,
+    pub monitor_model: Option<String>,
+    /// Show it in an ordinary window instead of full screen on `monitor_name`
+    /// (to try it with one screen, or to put it on a screen by hand).
+    pub windowed: bool,
+    pub layout: StageLayout,
+}
+
+/// What the stage display shows and how big.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageLayout {
+    pub current: bool,
+    pub next: bool,
+    pub clock: bool,
+    pub notes: bool,
+    /// Count down to the next automatic slide change while slides advance on a timer.
+    pub slide_timer: bool,
+    /// A line saying when the audience sees no text (cleared, blanked, frozen).
+    pub status: bool,
+    /// 24-hour clock instead of 12-hour with AM/PM.
+    pub clock_24h: bool,
+    /// Largest text size, points (text shrinks to fit its area).
+    pub text_size: f32,
+    /// Share of the slide area the next slide gets (0.2–0.6).
+    pub next_share: f32,
+}
+
+impl Default for StageLayout {
+    fn default() -> Self {
+        StageLayout {
+            current: true,
+            next: true,
+            clock: true,
+            notes: true,
+            slide_timer: true,
+            status: true,
+            clock_24h: false,
+            text_size: 72.0,
+            next_share: 0.35,
         }
     }
 }
