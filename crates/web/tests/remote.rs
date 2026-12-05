@@ -111,7 +111,7 @@ fn cookie_from(r: &Resp) -> String {
         .expect("cookie");
     let v = line.split_once(':').unwrap().1.trim();
     assert!(
-        v.contains("HttpOnly") && v.contains("SameSite=Strict"),
+        v.contains("HttpOnly") && v.contains("SameSite=Strict") && v.contains("Max-Age="),
         "{v}"
     );
     v.split(';').next().unwrap().to_owned()
@@ -317,8 +317,8 @@ async fn websocket_pushes_state_and_rejects_without_session() {
     let pushed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
-            if msg.starts_with(r#"{"playlists""#) {
-                continue; // the playlists message
+            if msg.starts_with(r#"{"playlists""#) || msg == web::HEARTBEAT_JSON {
+                continue; // the playlists message, or a heartbeat
             }
             let st: RemoteState = serde_json::from_str(&msg).unwrap();
             if let Some(l) = st.live {
@@ -334,6 +334,36 @@ async fn websocket_pushes_state_and_rejects_without_session() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(remote.clients(), 0);
     drop(remote); // stops the server cleanly
+}
+
+/// A phone that sleeps leaves its socket half-open; the heartbeat (a ping, plus a
+/// text message the page can see) is how both ends find out.
+#[tokio::test]
+async fn websocket_sends_heartbeats() {
+    let (_core, _watch, remote) = start();
+    let (url, cookie) = logged_in(&remote).await;
+    let host = url.trim_start_matches("http://").to_owned();
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        format!("ws://{host}/ws"),
+    )
+    .unwrap();
+    req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let (mut ping, mut hb) = (false, false);
+    tokio::time::timeout(web::HEARTBEAT + Duration::from_secs(5), async {
+        while !(ping && hb) {
+            match ws.next().await.unwrap().unwrap() {
+                tokio_tungstenite::tungstenite::Message::Ping(_) => ping = true,
+                tokio_tungstenite::tungstenite::Message::Text(t) if t == web::HEARTBEAT_JSON => {
+                    hb = true
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("a ping and a heartbeat message");
+    assert_eq!(remote.clients(), 1);
 }
 
 async fn logged_in(remote: &WebRemote) -> (String, String) {
