@@ -364,8 +364,8 @@ struct JoinQuery {
     t: String,
 }
 
-/// The QR code's link. On success the redirect to `/` takes the token out of the
-/// address bar (and so out of the phone's history and anything shared from it).
+/// The QR code's link. On success the page moves on to `/`, which takes the token
+/// out of the address bar (and so out of the phone's history and anything shared).
 async fn join(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -379,11 +379,26 @@ async fn join(
         Ok(mut a) => a.join(peer.ip(), &q.t, Instant::now()),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    login_response(
+    let mut r = login_response(
         result,
         peer,
         "This QR code is out of date (the PIN was changed). Enter the PIN instead.",
-    )
+    );
+    // The camera app opens the link from outside the site, so a plain redirect to `/`
+    // would still count as cross-site and the browser wouldn't send the new
+    // `SameSite=Strict` cookie with it (the PIN page again). A page that moves on by
+    // itself makes that request same-site. `replace` keeps /join out of history.
+    if r.status() == StatusCode::SEE_OTHER {
+        let headers = std::mem::take(r.headers_mut());
+        r = Html(page::JOINED).into_response();
+        for name in [header::SET_COOKIE, header::REFERRER_POLICY] {
+            if let Some(v) = headers.get(&name) {
+                r.headers_mut().insert(name, v.clone());
+            }
+        }
+        r = no_store(r);
+    }
+    r
 }
 
 fn login_response(result: LoginResult, peer: SocketAddr, wrong: &str) -> Response {
