@@ -21,7 +21,8 @@ pub use playlist::{
 };
 pub use settings::{
     EditorSettings, EsvSettings, GroupColor, IntegrationSettings, KeyBindings, MediaScaling,
-    OutputSettings, Resolution, Settings, SettingsError, SlideScaling, UpdateSettings, WebSettings,
+    OutputSettings, Resolution, Settings, SettingsError, SlideScaling, StageLayout, StageSettings,
+    UpdateSettings, WebSettings,
 };
 pub use state::{Cued, Editing, Live, LoopState, MediaCue, Notice, NoticeLevel, ShowState};
 

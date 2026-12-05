@@ -228,6 +228,14 @@ Only the Announcements presentation uses these.
 - [x] A running loop takes saved timer edits from its next slide (the slide on screen keeps its countdown).
 - [ ] Open a `.pro6` with timers edited here in real PP6 (not verified yet).
 
+### Screens and stage display (John, 2026-12-05)
+- [x] **Screen picker** (`screen_map.rs`, `displays.rs`): under **Display** in the toolbar and Settings → General, the connected screens drawn in their real arrangement and to scale, like Windows' display settings. Each shows "Screen N" (Windows' own number) and the monitor's model name from Windows (`QueryDisplayConfig`), tagged Audience / Stage / You are here. Hover: size, refresh, scaling, where it is ("Right of the main screen"), the Windows name. The operator's screen can't be picked; neither can the other window's screen. **Automatic** = a screen that isn't the main one or the operator's (the old behaviour).
+- [x] The output's screen is saved by Windows name and model name. Found again by name+model, else the only screen of that model (Windows renumbered it), else by name. Never by list position any more (could be the operator's screen after a change).
+- [x] Screens are checked every 2 s. An output whose screen is unplugged is closed (Windows would move it, maybe onto the operator's screen) and reopens when a screen for it is back. A missing saved screen falls back to the Automatic rule, with a notice, and moves back when its own screen returns. *(Guess: John to confirm the fallback.)*
+- [x] **Stage display** (`stage.rs`): a second egui window, full screen on its own chosen screen (off the taskbar, doesn't take the keyboard) or in an ordinary window. Shows the live slide's text, the next slide (in yellow, with the next song's title when Next moves to the next playlist item), a clock (12/24 h), the slide-timer countdown while looping, the live slide's notes, and a red TEXT CLEARED / BLANK / FROZEN / OUTPUT OFF warning. Settings → Stage: what to show, largest text size (text shrinks to fit), next slide's share. Clicker keys work in it. No automatic screen: with none chosen it stays off; a missing screen waits for it.
+- [ ] Try both on the church PC (projector + stage TV), including unplugging each.
+- [ ] Open questions for John: stage messages from the operator, a countdown/service timer, slide pictures instead of text, layouts per service.
+
 ## Backlog (John, 2026-11-21)
 
 **Strategy: split library.** For a while the library holds both `.pro6` and `.opres` files.

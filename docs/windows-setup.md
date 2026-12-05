@@ -65,10 +65,11 @@ problems show a toast in the bottom-right corner and a warning badge in the tool
 openpresenter.exe --open "C:\path\to\song.pro6" --monitor 1
 ```
 
-- The output opens borderless fullscreen on display 1. The toolbar's Display list shows the
-  numbering.
+- The output opens borderless fullscreen on display 1 (`--monitor` counts from 0 in Windows'
+  list). The toolbar's **Display** shows the screens as Windows arranges them, with their numbers.
 - Try the arrow keys and PageUp/PageDown in either window; toggle **Output** in the toolbar
-  (off must release the display; on re-opens it). **Display** picks the screen.
+  (off must release the display; on re-opens it). **Display** picks the screen: click one in the
+  picture. It also turns the stage display on and picks its screen (layout in Settings → Stage).
 - Timing: `openpresenter.exe --open song.pro6 --monitor 1 --bench 30` prints cold start and slide-change
   latency. Add the numbers to `docs/perf.md` (Windows row).
 - Pixel check: `openpresenter.exe --open song.pro6 --monitor 1 --capture out.png`, then compare with

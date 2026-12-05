@@ -44,6 +44,8 @@ tracing-appender = "0.2"
 tracing-subscriber = "0.3.23"
 web.workspace = true
 winit = "0.30"
+# Stage display clock in local time.
+jiff = "1"
 sha2 = "0.11.1"
 # ESV Bible API (Settings → Integrations): HTTPS requests, and the API token in the
 # system credential store (Windows Credential Manager, Secret Service on Linux).
@@ -56,7 +58,7 @@ qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Reattach to the launching terminal (the app has no console of its own).
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Devices_Display"] }
 
 # Not inheriting workspace lints: GL calls are inherently `unsafe`, so this crate
 # uses `deny` (allowed only inside the GL module) instead of the workspace `forbid`.

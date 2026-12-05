@@ -86,7 +86,7 @@ offered as a `.opres` save instead. Nothing converts silently.
 
 | Thread | Owns | Talks to |
 |---|---|---|
-| **main** | winit event loop, operator window + egui, input and clicker keys | sends `Command`s; reads snapshots; drives the output window |
+| **main** | winit event loop, operator window + egui, stage display window + egui, input and clicker keys, screen checks every 2 s | sends `Command`s; reads snapshots; drives the output window |
 | **core** | `ShowState` (the single owner), loop timer | receives `Command`s; publishes snapshots to every subscriber |
 | **core-io** | file loads and saves for the core | core |
 | **raster** | turns the live slide (and its neighbours) into output-sized frames | subscribes to core snapshots directly; sends frames to the output |

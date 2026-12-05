@@ -8,6 +8,7 @@ mod arrangements;
 mod canvas;
 mod console;
 mod crash;
+mod displays;
 mod editor;
 mod error;
 mod esv;
@@ -21,6 +22,8 @@ mod media_thumbs;
 mod operator;
 mod output;
 mod raster;
+mod screen_map;
+mod stage;
 mod theme;
 mod thumbs;
 mod timers;
@@ -129,6 +132,8 @@ pub enum UserEvent {
     /// A core snapshot is waiting.
     Snapshot,
     Repaint(Duration),
+    /// The stage display's egui wants a frame (now or after the delay).
+    StageRepaint(Duration),
     ThumbReady,
     FontsReady {
         elapsed: Duration,
@@ -475,6 +480,12 @@ fn main() -> ExitCode {
         mpv_ready,
         operator: None,
         output: None,
+        stage: None,
+        screen_handles: Vec::new(),
+        screens: Vec::new(),
+        screens_seen: Vec::new(),
+        screens_due: started,
+        stage_tick: started,
         remote,
         remote_images,
         sent_size: None,
@@ -610,6 +621,16 @@ struct App {
     mpv_ready: Arc<std::sync::atomic::AtomicBool>,
     operator: Option<OperatorWindow>,
     output: Option<OutputWindow>,
+    stage: Option<stage::StageWindow>,
+    /// Connected screens (same order as `screens`), read on start and when they change.
+    screen_handles: Vec<winit::monitor::MonitorHandle>,
+    screens: Vec<displays::Screen>,
+    /// The cheap screen list last seen (to notice plugging and unplugging).
+    screens_seen: displays::Fingerprint,
+    /// When to look at the connected screens again.
+    screens_due: Instant,
+    /// When the stage display's clock next changes.
+    stage_tick: Instant,
     remote: Option<web::WebRemote>,
     /// Fonts and poster frames for the phone remote (kept across restarts of it).
     remote_images: web::Images,
@@ -656,21 +677,234 @@ impl App {
         if let Some(i) = self.monitor_override {
             return MonitorChoice::Index(i);
         }
+        // Never the operator's screen or the stage display's (open or saved).
+        let mut avoid: Vec<_> = self
+            .operator
+            .as_ref()
+            .and_then(|o| o.window.current_monitor())
+            .into_iter()
+            .collect();
+        if let Some(i) = self.stage_screen_index() {
+            avoid.extend(self.screen_handles.get(i).cloned());
+        }
         match &self.settings.output.monitor_name {
-            Some(name) => MonitorChoice::Name {
-                name: name.clone(),
-                index: self.settings.output.monitor_index,
+            Some(name) => MonitorChoice::Saved {
+                device: Some(name.clone()),
+                model: self.settings.output.monitor_model.clone(),
+                avoid,
             },
-            None => MonitorChoice::Secondary {
-                avoid: self
-                    .operator
-                    .as_ref()
-                    .and_then(|o| o.window.current_monitor()),
+            None => MonitorChoice::Auto { avoid },
+        }
+    }
+
+    /// The screen the stage display is on, or would go on (its saved screen).
+    fn stage_screen_index(&self) -> Option<usize> {
+        if let Some(st) = &self.stage {
+            return st.screen.as_ref().map(|s| s.index);
+        }
+        let stage = &self.settings.stage;
+        if !stage.enabled || stage.windowed {
+            return None;
+        }
+        displays::find(
+            &self.screens,
+            displays::SavedScreen {
+                device: stage.monitor_name.as_deref(),
+                model: stage.monitor_model.as_deref(),
             },
+        )
+    }
+
+    /// Read the connected screens again.
+    fn read_screens(&mut self, el: &ActiveEventLoop) {
+        let (screens, handles) = displays::list(el);
+        if screens != self.screens {
+            tracing::info!(
+                screens = ?screens.iter().map(|s| s.details(&screens).replace('\n', "; ")).collect::<Vec<_>>(),
+                "screens"
+            );
+        }
+        self.screens = screens;
+        self.screen_handles = handles;
+        self.screens_seen = displays::fingerprint(el);
+    }
+
+    /// What the screen pickers show: where each window is now.
+    fn update_screen_state(&mut self) {
+        let index_of = |s: &displays::Screen| {
+            self.screens
+                .iter()
+                .find(|x| x.same_screen(s))
+                .map(|x| x.index)
+        };
+        let operator = self
+            .operator
+            .as_ref()
+            .and_then(|o| o.window.current_monitor())
+            .and_then(|m| self.screen_handles.iter().position(|h| *h == m));
+        let stage = &self.settings.stage;
+        let stage_missing = stage.enabled
+            && !stage.windowed
+            && stage.monitor_name.is_some()
+            && self.stage.is_none()
+            && self.stage_screen_index().is_none();
+        self.ui.screens = screen_map::ScreenState {
+            screens: self.screens.clone(),
+            operator,
+            audience: self.output.as_ref().and_then(|o| index_of(&o.screen)),
+            audience_fallback: self.output.as_ref().is_some_and(|o| o.fallback),
+            stage: self
+                .stage
+                .as_ref()
+                .and_then(|s| s.screen.as_ref())
+                .and_then(index_of),
+            stage_open: self.stage.is_some(),
+            stage_missing,
+        };
+        self.request_redraw();
+    }
+
+    /// Look at the screens every couple of seconds. Plugging or unplugging one moves
+    /// the windows: an output whose screen went away is closed (Windows would otherwise
+    /// move it onto another screen, maybe the operator's), and an output or stage
+    /// display waiting for its screen opens when it comes back.
+    fn poll_screens(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        if now < self.screens_due {
+            return;
+        }
+        self.screens_due = now + Duration::from_secs(2);
+        if displays::fingerprint(el) == self.screens_seen {
+            // Only the operator window may have moved to another screen.
+            let operator = self
+                .operator
+                .as_ref()
+                .and_then(|o| o.window.current_monitor())
+                .and_then(|m| self.screen_handles.iter().position(|h| *h == m));
+            if operator != self.ui.screens.operator {
+                self.update_screen_state();
+            }
+            return;
+        }
+        self.read_screens(el);
+        self.sync_windows(el);
+    }
+
+    /// Close windows whose screen is gone, move the output back to its own screen when
+    /// that returns, and open what should be open. Quiet: the pickers show the state.
+    fn sync_windows(&mut self, el: &ActiveEventLoop) {
+        let present = |screens: &[displays::Screen], s: &displays::Screen| {
+            screens.iter().any(|x| x.device == s.device)
+        };
+        if !self.windowed_output
+            && let Some(o) = &self.output
+        {
+            let gone = !present(&self.screens, &o.screen);
+            let back = o.fallback
+                && self.settings.output.monitor_name.is_some()
+                && displays::find(
+                    &self.screens,
+                    displays::SavedScreen {
+                        device: self.settings.output.monitor_name.as_deref(),
+                        model: self.settings.output.monitor_model.as_deref(),
+                    },
+                )
+                .is_some();
+            if gone {
+                tracing::warn!(screen = %o.screen.name(), "the output's screen was unplugged");
+                self.ui.app_notices.push(format!(
+                    "The output's screen ({}) was unplugged, so the output was closed. It comes back when a screen for it is connected.",
+                    o.screen.name()
+                ));
+                self.disable_output();
+            } else if back {
+                tracing::info!("the output's own screen is back");
+                self.disable_output();
+            }
+        }
+        if let Some(st) = &self.stage
+            && let Some(s) = &st.screen
+            && !present(&self.screens, s)
+        {
+            tracing::warn!(screen = %s.name(), "the stage display's screen was unplugged");
+            self.disable_stage();
+        }
+        if self.started_once {
+            self.sync_stage(el, true);
+            if self.show.output_enabled && self.output.is_none() {
+                self.enable_output_quiet(el, true);
+            }
+        }
+        self.update_screen_state();
+    }
+
+    /// Open or close the stage display to match its settings. `quiet` = don't report a
+    /// missing screen (the picker shows it).
+    fn sync_stage(&mut self, el: &ActiveEventLoop, quiet: bool) {
+        let want = self.settings.stage.enabled;
+        if !want {
+            self.disable_stage();
+            return;
+        }
+        if self.stage.is_some() {
+            return;
+        }
+        let on = if self.settings.stage.windowed {
+            None
+        } else {
+            let Some(i) = self.stage_screen_index() else {
+                if !quiet && self.settings.stage.monitor_name.is_some() {
+                    self.ui.app_notices.push(
+                        "The stage display's screen isn't connected. It comes back when that screen is plugged in."
+                            .into(),
+                    );
+                }
+                return;
+            };
+            if self.output.as_ref().is_some_and(|o| {
+                self.screens
+                    .get(i)
+                    .is_some_and(|s| s.same_screen(&o.screen))
+            }) {
+                if !quiet {
+                    self.ui.app_notices.push(
+                        "The stage display's screen has the audience output on it. Choose another screen for one of them under Display."
+                            .into(),
+                    );
+                }
+                return;
+            }
+            match (self.screens.get(i), self.screen_handles.get(i)) {
+                (Some(s), Some(h)) => Some((s.clone(), h.clone())),
+                _ => return,
+            }
+        };
+        match stage::StageWindow::create(el, on, self.proxy.clone()) {
+            Ok(w) => {
+                w.win.window.request_redraw();
+                self.stage = Some(w);
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "stage display failed");
+                self.ui
+                    .app_notices
+                    .push("The stage display couldn't be opened. The show isn't affected.".into());
+            }
+        }
+    }
+
+    fn disable_stage(&mut self) {
+        if let Some(st) = self.stage.take() {
+            st.destroy();
         }
     }
 
     fn enable_output(&mut self, el: &ActiveEventLoop) {
+        self.enable_output_quiet(el, false);
+    }
+
+    /// `quiet` = don't report a missing screen (when retrying after screens change).
+    fn enable_output_quiet(&mut self, el: &ActiveEventLoop, quiet: bool) {
         if self.output.is_some() {
             return;
         }
@@ -692,12 +926,27 @@ impl App {
                 let _ = self.raster_tx.send(RasterCmd::Size { width, height });
                 self.sent_size = Some((width, height));
                 self.ui.output_resolutions = o.resolutions.clone();
+                if o.fallback {
+                    self.ui.app_notices.push(format!(
+                        "The output's screen isn't connected, so the output is on {} for now. It moves back when its screen is plugged in.",
+                        o.screen.name()
+                    ));
+                }
                 self.output = Some(o);
+                self.update_screen_state();
             }
             Err(e) => {
-                tracing::error!(error = %e, "output window failed");
-                self.ui.app_notices.push(e.user_message());
-                self.request_redraw();
+                let missing = matches!(
+                    e,
+                    error::OutputError::ScreenMissing { .. } | error::OutputError::NoSecondary
+                );
+                if quiet && missing {
+                    tracing::info!(error = %e, "output still has no screen");
+                } else {
+                    tracing::error!(error = %e, "output window failed");
+                    self.ui.app_notices.push(e.user_message());
+                }
+                self.update_screen_state();
             }
         }
     }
@@ -708,6 +957,7 @@ impl App {
         }
         if let Some(o) = self.output.take() {
             o.destroy();
+            self.update_screen_state();
         }
     }
 
@@ -894,6 +1144,7 @@ impl App {
             return;
         }
         self.quitting = true;
+        self.disable_stage();
         self.disable_output();
         let _ = self.raster_tx.send(RasterCmd::Stop);
         if let Some(t) = self.raster_thread.take()
@@ -927,6 +1178,9 @@ impl App {
         }
         self.show = s;
         self.request_redraw();
+        if let Some(st) = &self.stage {
+            st.win.window.request_redraw();
+        }
     }
 
     fn handle_key(&mut self, event: &winit::event::KeyEvent, from_operator: bool) -> bool {
@@ -1215,14 +1469,62 @@ impl App {
                 }
             }
             UiAction::ChooseMonitor(i) => {
-                let name = el.available_monitors().nth(i).and_then(|m| m.name());
-                self.settings.output.monitor_name = name;
-                self.settings.output.monitor_index = Some(i);
+                let screen = i.and_then(|i| self.screens.iter().find(|s| s.index == i));
+                let unchanged = self.output.as_ref().is_some_and(|o| {
+                    !o.fallback && screen.is_some_and(|s| s.same_screen(&o.screen))
+                });
+                if unchanged {
+                    return;
+                }
+                self.settings.output.monitor_name = screen.and_then(|s| s.device.clone());
+                self.settings.output.monitor_model = screen.and_then(|s| s.model.clone());
+                self.settings.output.monitor_index = None;
                 self.monitor_override = None;
                 self.save_settings();
                 self.disable_output();
                 if self.show.output_enabled {
                     self.enable_output(el);
+                }
+            }
+            UiAction::StageEnable(on) => {
+                self.settings.stage.enabled = on;
+                self.save_settings();
+                self.sync_stage(el, false);
+                self.update_screen_state();
+            }
+            UiAction::StageScreen(i) => {
+                let screen = self.screens.iter().find(|s| s.index == i);
+                let unchanged = self.stage.as_ref().is_some_and(|st| {
+                    st.screen
+                        .as_ref()
+                        .zip(screen)
+                        .is_some_and(|(a, b)| a.same_screen(b))
+                });
+                if unchanged {
+                    return;
+                }
+                self.settings.stage.monitor_name = screen.and_then(|s| s.device.clone());
+                self.settings.stage.monitor_model = screen.and_then(|s| s.model.clone());
+                // Choosing a screen means: show it there.
+                self.settings.stage.enabled = true;
+                self.settings.stage.windowed = false;
+                self.save_settings();
+                self.disable_stage();
+                self.sync_stage(el, false);
+                self.update_screen_state();
+            }
+            UiAction::StageWindowed(w) => {
+                self.settings.stage.windowed = w;
+                self.save_settings();
+                self.disable_stage();
+                self.sync_stage(el, false);
+                self.update_screen_state();
+            }
+            UiAction::StageLayout(l) => {
+                self.settings.stage.layout = l;
+                self.save_settings();
+                if let Some(st) = &self.stage {
+                    st.win.window.request_redraw();
                 }
             }
         }
@@ -1259,8 +1561,9 @@ impl ApplicationHandler<UserEvent> for App {
             Ok(o) => self.operator = Some(o),
             Err(e) => panic!("the operator window couldn't be created: {e}"),
         }
-        self.ui.monitors = output::describe_monitors(el);
-        tracing::info!(monitors = ?self.ui.monitors, "displays");
+        self.read_screens(el);
+        self.update_screen_state();
+        self.sync_stage(el, false);
         if self.show.output_enabled {
             self.enable_output(el);
         }
@@ -1272,11 +1575,16 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let is_output = self.output.as_ref().is_some_and(|o| o.id() == id);
         let is_operator = self.operator.as_ref().is_some_and(|o| o.window.id() == id);
+        let is_stage = self.stage.as_ref().is_some_and(|s| s.id() == id);
         if let WindowEvent::KeyboardInput { event: k, .. } = &event
-            && (is_output || is_operator)
+            && (is_output || is_operator || is_stage)
             && self.handle_key(k, is_operator)
         {
             return; // bound key: don't also hand it to egui
+        }
+        if is_stage {
+            self.stage_event(event);
+            return;
         }
         if is_output {
             match event {
@@ -1390,6 +1698,15 @@ impl ApplicationHandler<UserEvent> for App {
                     self.request_redraw();
                 } else {
                     el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
+                }
+            }
+            UserEvent::StageRepaint(delay) => {
+                if let Some(st) = &self.stage {
+                    if delay.is_zero() {
+                        st.win.window.request_redraw();
+                    } else {
+                        self.stage_tick = self.stage_tick.min(Instant::now() + delay);
+                    }
                 }
             }
             UserEvent::ThumbReady => self.request_redraw(),
@@ -1533,6 +1850,71 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.poll_screens(el);
+        self.tick_stage();
+        self.about_to_wait_inner(el);
+        // Wake for the next screen check and stage clock tick, unless something else
+        // wakes us sooner.
+        let mut due = self.screens_due;
+        if self.stage.is_some() {
+            due = due.min(self.stage_tick);
+        }
+        match el.control_flow() {
+            ControlFlow::Poll => {}
+            ControlFlow::WaitUntil(t) if t > Instant::now() && t <= due => {}
+            _ => el.set_control_flow(ControlFlow::WaitUntil(due)),
+        }
+    }
+}
+
+impl App {
+    fn stage_event(&mut self, event: WindowEvent) {
+        let Some(st) = self.stage.as_mut() else {
+            return;
+        };
+        let response = st.win.egui.on_window_event(&st.win.window, &event);
+        match event {
+            WindowEvent::CloseRequested => {
+                // Closing the (windowed) stage display turns it off.
+                self.settings.stage.enabled = false;
+                self.save_settings();
+                self.disable_stage();
+                self.update_screen_state();
+            }
+            WindowEvent::Resized(s) => {
+                st.win.resize(s.width, s.height);
+                st.win.window.request_redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                let view = stage::StageView::from_show(&self.show, Instant::now());
+                let layout = &self.settings.stage.layout;
+                st.win.frame(
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+                            .show(ui, |ui| stage::draw(ui, &view, layout));
+                    },
+                    None,
+                );
+            }
+            _ => {
+                if response.repaint {
+                    st.win.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    /// Redraw the stage display when its clock or slide timer changes (once a second).
+    fn tick_stage(&mut self) {
+        let Some(st) = &self.stage else { return };
+        let now = Instant::now();
+        if now >= self.stage_tick {
+            st.win.window.request_redraw();
+            self.stage_tick = now + Duration::from_secs(1);
+        }
+    }
+    fn about_to_wait_inner(&mut self, el: &ActiveEventLoop) {
         if let Some((due, media)) = self.switch_background.clone() {
             if Instant::now() >= due {
                 self.switch_background = None;
