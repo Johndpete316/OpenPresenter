@@ -294,6 +294,8 @@ fn background_image(s: &pro6::Slide) -> Option<BackgroundImage> {
         },
         fit,
         adjust: Adjust::default(),
+        flip_h: m.flip_h,
+        flip_v: m.flip_v,
     })
 }
 
@@ -312,8 +314,8 @@ pub(crate) fn refresh_from_pro6(doc: &mut Document) {
             slides.insert(k, s);
         }
         for e in &s.elements {
-            if let (Element::Pro6(p), Some(k)) = (e, e.src()) {
-                shapes.insert(k, p.shape.clone());
+            if let (Element::Pro6(_) | Element::Image(_), Some(k)) = (e, e.src()) {
+                shapes.insert(k, e);
             }
         }
     }
@@ -325,12 +327,33 @@ pub(crate) fn refresh_from_pro6(doc: &mut Document) {
             s.background_image.clone_from(&b.background_image);
             s.pro6_background = true;
         }
+        // Flips of a read background picture weren't kept before; they can't be
+        // changed here, so take them from the file while it's the same picture.
+        if s.pro6_background
+            && let (Some(bg), Some(bb)) = (s.background_image.as_mut(), &b.background_image)
+            && bg.media == bb.media
+            && !bg.flip_h
+            && !bg.flip_v
+        {
+            bg.flip_h = bb.flip_h;
+            bg.flip_v = bb.flip_v;
+        }
         for e in &mut s.elements {
-            if let Element::Pro6(p) = e
-                && p.shape.is_none()
-                && let Some(sh) = p.src.as_deref().and_then(|k| shapes.get(k))
-            {
-                p.shape.clone_from(sh);
+            let Element::Pro6(p) = e else { continue };
+            if p.shape.is_some() {
+                continue;
+            }
+            match p.src.as_deref().and_then(|k| shapes.get(k)) {
+                Some(Element::Pro6(b)) => p.shape.clone_from(&b.shape),
+                // An image an older version couldn't describe (e.g. `scaleBehavior`
+                // 3): it is drawn now, under the same ID.
+                Some(Element::Image(b)) => {
+                    let mut i = b.clone();
+                    i.uuid.clone_from(&p.uuid);
+                    i.src.clone_from(&p.src);
+                    *e = Element::Image(i);
+                }
+                _ => {}
             }
         }
     }
@@ -538,6 +561,76 @@ fn export_image(i: &ImageBox, base: &ImageBox, raw: &mut pro6::raw::RawElement) 
             fmt_f64(i.frame.height)
         ));
     }
+}
+
+/// Write a shape's changed geometry (a canvas rescale: frame, path points, line
+/// width, corner radius) into its original element. Nothing else of a shape can be
+/// changed here.
+fn export_shape_geometry(sh: &Shape, base: &Shape, raw: &mut pro6::raw::RawElement) {
+    use pro6::write::fmt_f64;
+    if sh.frame != base.frame
+        && let Some((idx, r)) = raw_position(raw)
+        && let Some(pro6::raw::RawNode::Element(c)) = raw.children.get_mut(idx)
+    {
+        c.set_text(&format!(
+            "{{{} {} {} {} {}}}",
+            fmt_f64(sh.frame.x),
+            fmt_f64(sh.frame.y),
+            fmt_f64(r.z),
+            fmt_f64(sh.frame.width),
+            fmt_f64(sh.frame.height)
+        ));
+    }
+    if sh.corner_radius != base.corner_radius {
+        raw.set_attr("bezelRadius", &fmt_f64(sh.corner_radius));
+    }
+    if let (Some(o), Some(bo)) = (&sh.stroke, &base.stroke)
+        && o.width != bo.width
+        && let Some(dict) = child_mut(raw, |e| {
+            e.name == "dictionary" && e.ivar_name() == Some("stroke")
+        })
+        && let Some(n) = child_mut(dict, |e| {
+            e.name == "NSNumber"
+                && e.attr("rvXMLDictionaryKey").map(|a| a.raw_value.as_str())
+                    == Some("RVShapeElementStrokeWidthKey")
+        })
+    {
+        n.set_text(&fmt_f64(o.width));
+    }
+    if let (ShapePath::Bezier { points, .. }, ShapePath::Bezier { points: bp, .. }) =
+        (&sh.path, &base.path)
+        && points != bp
+        && let Some(arr) = child_mut(raw, |e| {
+            e.name == "array" && e.ivar_name() == Some("points")
+        })
+    {
+        let pt = |(x, y): (f64, f64)| format!("{{{}, {}}}", fmt_f64(x), fmt_f64(y));
+        let mut new = points.iter();
+        for n in &mut arr.children {
+            if let pro6::raw::RawNode::Element(e) = n
+                && e.name == "RVPoint"
+                && let Some(p) = new.next()
+            {
+                e.set_attr("point", &pt(p.point));
+                if e.attr("behindControlPoint").is_some() || p.behind != p.point {
+                    e.set_attr("behindControlPoint", &pt(p.behind));
+                }
+                if e.attr("frontControlPoint").is_some() || p.front != p.point {
+                    e.set_attr("frontControlPoint", &pt(p.front));
+                }
+            }
+        }
+    }
+}
+
+fn child_mut(
+    raw: &mut pro6::raw::RawElement,
+    f: impl Fn(&pro6::raw::RawElement) -> bool,
+) -> Option<&mut pro6::raw::RawElement> {
+    raw.children.iter_mut().find_map(|n| match n {
+        pro6::raw::RawNode::Element(e) if f(e) => Some(e),
+        _ => None,
+    })
 }
 
 fn align(a: pro6::rtf::Align) -> Align {
@@ -981,6 +1074,11 @@ fn export_element(e: &Element, ix: &Index<'_>, path: &Path) -> Result<DisplayEle
             if raw_uuid(&raw) != o.uuid {
                 refresh_raw_uuids(&mut raw);
                 raw.set_attr("UUID", &o.uuid);
+            }
+            if let (Some(sh), Element::Pro6(Pro6Element { shape: Some(b), .. })) = (&o.shape, base)
+                && **sh != **b
+            {
+                export_shape_geometry(sh, b, &mut raw);
             }
             Ok(DisplayElement::Other(raw))
         }

@@ -1430,3 +1430,79 @@ fn renamed_and_deleted_presentations_update_the_playlists() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The live slide is deleted and the presentation saved: it stays on screen, Next
+/// shows the saved version's first slide, and that slide's video is the one
+/// pre-loaded (not whatever sat at the same place in the old version).
+#[test]
+fn deleting_the_live_slide_preloads_the_saved_versions_next_video() {
+    let dir = std::env::temp_dir().join(format!("opcore-delvideo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut d = doc::load(&fixture("song_1024x768.pro6")).unwrap();
+    let order = opcore::slide_order(&d, None);
+    let (first, second) = (order[0], order[1]);
+    doc::Edit::SetSlideVideo {
+        group: first.group,
+        slide: first.slide,
+        video: Some(doc::SlideVideo::new(doc::MediaRef {
+            path: "deleted.mp4".into(),
+            sha256: None,
+        })),
+    }
+    .apply(&mut d)
+    .unwrap();
+    d.path = dir.join("Delete Live.opres");
+    d.mode = doc::Mode::Native;
+    let path = doc::save(&d).unwrap().path;
+
+    let (core, rx) = start(CoreConfig::default());
+    core.send(Command::GoTo {
+        presentation: path.clone(),
+        position: 0,
+    });
+    let s = wait(&rx, "first slide live", |s| pos(s) == Some(0));
+    assert!(s.background_next.is_none(), "slide 2 has no video yet");
+    let slides = s.docs[&path].slides().count();
+    for edit in [
+        doc::Edit::SetSlideVideo {
+            group: second.group,
+            slide: second.slide,
+            video: Some(doc::SlideVideo::new(doc::MediaRef {
+                path: "kept.mp4".into(),
+                sha256: None,
+            })),
+        },
+        doc::Edit::RemoveSlide {
+            group: first.group,
+            slide: first.slide,
+        },
+    ] {
+        core.send(Command::Edit {
+            presentation: path.clone(),
+            edit,
+            accept_native: false,
+        });
+    }
+    core.send(Command::Save(path.clone()));
+    let s = wait(&rx, "saved", |s| {
+        s.docs
+            .get(&path)
+            .is_some_and(|d| d.slides().count() == slides - 1)
+    });
+    assert_eq!(
+        s.background_next.as_deref(),
+        Some(dir.join("kept.mp4").as_path()),
+        "the saved version's next slide video"
+    );
+    core.send(Command::Next);
+    let s = wait(&rx, "next", |s| {
+        pos(s) == Some(0) && s.live.as_ref().is_some_and(|l| l.order_doc.is_none())
+    });
+    assert_eq!(
+        s.background_media.as_deref(),
+        Some(dir.join("kept.mp4").as_path())
+    );
+    drop(core);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

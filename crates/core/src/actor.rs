@@ -947,6 +947,7 @@ impl Core {
                 slide: order[pos],
                 order: Arc::new(order),
                 position: Some(pos),
+                order_doc: None,
             },
             // The live slide was deleted: it stays on screen (old document), and the
             // step goes on in the saved order (Next = its first enabled slide).
@@ -957,6 +958,7 @@ impl Core {
                 slide: live.slide,
                 order: Arc::new(order),
                 position: None,
+                order_doc: Some(d),
             },
         })
     }
@@ -1247,6 +1249,7 @@ impl Core {
             order,
             position: Some(position),
             slide,
+            order_doc: None,
         });
         self.s.text_visible = true;
         self.start_slide_video(path);
@@ -1431,8 +1434,13 @@ impl Core {
             self.save_playlist(r.playlist);
         }
         if let Some(live) = self.s.live.as_mut().filter(|l| l.path == path) {
-            let order: Vec<SlideRef> = slide_order(&live.doc, arrangement.as_deref());
-            live.position = find_nearest(&order, live.slide, live.position.unwrap_or(0));
+            let order: Vec<SlideRef> = slide_order(live.order_doc(), arrangement.as_deref());
+            // A deleted live slide isn't in the saved version's order at all.
+            live.position = if live.order_doc.is_some() {
+                None
+            } else {
+                find_nearest(&order, live.slide, live.position.unwrap_or(0))
+            };
             live.order = Arc::new(order);
             live.arrangement = arrangement;
             // The slide on screen doesn't change.
