@@ -1,0 +1,552 @@
+//! The listening logic, independent of where samples and slide changes come from.
+//!
+//! Each live slide is a *segment*. With one verse (or chorus) per slide, a segment is
+//! one pass of that part of the tune. The first time a part ends because the operator
+//! moved to the next slide, its audio becomes the reference for that part of that
+//! hymn ("verse", "chorus", ...). Later passes of the same part are followed against
+//! it, and when the music reaches the end of the reference the engine logs a
+//! suggestion to advance. It doesn't need to know *which* verse it is on.
+//!
+//! The engine only produces [`Event`]s. It never sends anything anywhere.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::dsp::{Chroma, Features, Frame, HOP};
+use crate::follow::{Follower, Position};
+
+/// Key shifts tried for every pass: same key, one and two semitones up.
+const SHIFTS: [usize; 3] = [0, 1, 2];
+/// A pass shorter or longer than this (seconds) isn't learned as a reference.
+const LEARN_MIN_S: f64 = 6.0;
+const LEARN_MAX_S: f64 = 300.0;
+/// Don't suggest before this share of the reference's length has been heard.
+const MIN_HEARD: f32 = 0.6;
+/// Suggest when the best path is this close to the reference's end (frames).
+const END_FRAMES: usize = 2;
+/// Suggestions below this confidence aren't logged at all.
+pub const MIN_CONFIDENCE: f32 = 0.15;
+/// A status line every this-many seconds.
+const STATUS_EVERY_S: f64 = 1.0;
+
+/// What's live, as the phone remote reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveSlide {
+    pub id: String,
+    pub title: String,
+    pub group: String,
+    /// 1-based position in play order.
+    pub position: usize,
+    pub total: usize,
+}
+
+impl LiveSlide {
+    /// "verse" for "Verse 2", "chorus" for "Chorus", "slide" for an unnamed group.
+    pub fn kind(&self) -> String {
+        let k = self
+            .group
+            .trim()
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c.is_whitespace())
+            .to_lowercase();
+        if k.is_empty() { "slide".into() } else { k }
+    }
+}
+
+/// One line of `events.jsonl`. `t` is seconds from the start of the recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Start {
+        t: f64,
+        wall: String,
+        version: String,
+        mode: String,
+        device: String,
+        sample_rate: u32,
+    },
+    Live {
+        t: f64,
+        slide: Option<LiveSlide>,
+    },
+    Suggest {
+        t: f64,
+        title: String,
+        group: String,
+        position: usize,
+        confidence: f32,
+        progress: f32,
+        shift: usize,
+        reference: String,
+    },
+    Segment(Segment),
+    Status {
+        t: f64,
+        level_db: f32,
+        progress: Option<f32>,
+        confidence: Option<f32>,
+    },
+    Note {
+        t: f64,
+        message: String,
+    },
+    Stop {
+        t: f64,
+    },
+}
+
+impl Event {
+    pub fn t(&self) -> f64 {
+        match self {
+            Event::Start { t, .. }
+            | Event::Live { t, .. }
+            | Event::Suggest { t, .. }
+            | Event::Status { t, .. }
+            | Event::Note { t, .. }
+            | Event::Stop { t } => *t,
+            Event::Segment(s) => s.end,
+        }
+    }
+}
+
+/// A finished slide: when it was live, and what the listener made of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub title: String,
+    pub group: String,
+    pub position: usize,
+    pub total: usize,
+    pub start: f64,
+    pub end: f64,
+    /// How it ended: "next slide", "previous slide", "other slide", "other item",
+    /// "cleared", "recording stopped".
+    pub ended_by: String,
+    /// Where the reference came from (`None`: nothing to follow yet).
+    pub reference: Option<String>,
+    /// When the listener suggested advancing, and how far that was from the
+    /// operator's change (negative = the suggestion came first).
+    pub suggested: Option<f64>,
+    pub delta: Option<f64>,
+    pub confidence: Option<f32>,
+    /// How far through the reference the listener thought the music was when the
+    /// slide changed.
+    pub progress_at_end: Option<f32>,
+    /// This pass became the reference for its part.
+    pub learned: bool,
+}
+
+/// A stored reference pass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reference {
+    pub title: String,
+    pub kind: String,
+    pub sample_rate: u32,
+    pub hop: usize,
+    /// "this session" or the session it was learned in.
+    pub source: String,
+    pub frames: Vec<Chroma>,
+}
+
+/// A reference's frames, where it came from, and whether it was learned this session.
+type RefEntry = (Arc<Vec<Chroma>>, String, bool);
+
+/// References by (hymn title, part).
+#[derive(Default)]
+pub struct Refs {
+    map: HashMap<(String, String), RefEntry>,
+}
+
+impl Refs {
+    /// Load every `*.json` reference under `dir` recorded at `sample_rate`.
+    pub fn load(dir: &Path, sample_rate: u32) -> (Self, Vec<String>) {
+        let mut refs = Self::default();
+        let mut notes = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return (refs, notes);
+        };
+        for hymn in entries.flatten() {
+            let Ok(parts) = std::fs::read_dir(hymn.path()) else {
+                continue;
+            };
+            for part in parts.flatten() {
+                let path = part.path();
+                if path.extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                let r: Option<Reference> = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok());
+                match r {
+                    Some(r) if r.sample_rate == sample_rate && r.hop == HOP => {
+                        refs.map.insert(
+                            (r.title.clone(), r.kind.clone()),
+                            (Arc::new(r.frames), r.source, false),
+                        );
+                    }
+                    Some(r) => notes.push(format!(
+                        "skipped reference {} / {}: recorded at {} Hz, this input is {} Hz",
+                        r.title, r.kind, r.sample_rate, sample_rate
+                    )),
+                    None => notes.push(format!("couldn't read reference {}", path.display())),
+                }
+            }
+        }
+        (refs, notes)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    fn get(&self, title: &str, kind: &str) -> Option<RefEntry> {
+        self.map.get(&(title.to_owned(), kind.to_owned())).cloned()
+    }
+
+    /// Write the references learned in this session to `dir/<hymn>/<part>.json`.
+    pub fn save_new(&self, dir: &Path, sample_rate: u32, session: &str) -> Vec<PathBuf> {
+        let mut written = Vec::new();
+        for ((title, kind), (frames, _, fresh)) in &self.map {
+            if !fresh {
+                continue;
+            }
+            let folder = dir.join(safe_name(title));
+            let path = folder.join(format!("{}.json", safe_name(kind)));
+            let r = Reference {
+                title: title.clone(),
+                kind: kind.clone(),
+                sample_rate,
+                hop: HOP,
+                source: session.to_owned(),
+                frames: frames
+                    .iter()
+                    .map(|c| c.map(|v| (v * 1000.0).round() / 1000.0))
+                    .collect(),
+            };
+            let ok = std::fs::create_dir_all(&folder).is_ok()
+                && serde_json::to_string(&r)
+                    .ok()
+                    .is_some_and(|s| std::fs::write(&path, s).is_ok());
+            if ok {
+                written.push(path);
+            }
+        }
+        written
+    }
+}
+
+/// A file name from a title: letters, digits, spaces and a few safe marks.
+pub fn safe_name(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_'(),.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let t = t.trim().trim_end_matches('.').to_owned();
+    if t.is_empty() { "untitled".into() } else { t }
+}
+
+struct Open {
+    slide: LiveSlide,
+    kind: String,
+    start: f64,
+    frames: Vec<Chroma>,
+    followers: Vec<Follower>,
+    reference: Option<String>,
+    suggestion: Option<(f64, f32)>,
+}
+
+impl Open {
+    /// The follower that matches best so far (lowest mean cost).
+    fn best(&self) -> Option<(&Follower, Position)> {
+        self.followers
+            .iter()
+            .filter_map(|f| f.last().map(|p| (f, p)))
+            .min_by(|a, b| a.1.mean_cost.total_cmp(&b.1.mean_cost))
+    }
+}
+
+/// Feed it samples and slide changes in time order; it returns events.
+pub struct Engine {
+    sample_rate: u32,
+    features: Features,
+    frames_buf: Vec<Frame>,
+    /// Samples fed so far (at `sample_rate`).
+    samples: u64,
+    pending: VecDeque<(f64, Option<LiveSlide>)>,
+    live: Option<LiveSlide>,
+    open: Option<Open>,
+    pub refs: Refs,
+    last_status: f64,
+    level_db: f32,
+}
+
+impl Engine {
+    pub fn new(sample_rate: u32, refs: Refs) -> Self {
+        Self {
+            sample_rate,
+            features: Features::new(sample_rate),
+            frames_buf: Vec::new(),
+            samples: 0,
+            pending: VecDeque::new(),
+            live: None,
+            open: None,
+            refs,
+            last_status: f64::NEG_INFINITY,
+            level_db: -120.0,
+        }
+    }
+
+    /// Seconds of audio fed so far.
+    pub fn now(&self) -> f64 {
+        self.samples as f64 / f64::from(self.sample_rate)
+    }
+
+    pub fn level_db(&self) -> f32 {
+        self.level_db
+    }
+
+    /// Short description of what's happening, for the console.
+    pub fn describe(&self) -> String {
+        match &self.open {
+            None => "nothing live".into(),
+            Some(o) => {
+                let what = format!("{} | {}", o.slide.group, o.slide.title);
+                match (&o.reference, o.best()) {
+                    (None, _) => format!("{what}  (learning this part)"),
+                    (Some(_), Some((_, p))) => format!(
+                        "{what}  following {:.0}%  confidence {:.0}%{}",
+                        p.progress * 100.0,
+                        p.confidence() * 100.0,
+                        if o.suggestion.is_some() {
+                            "  SUGGESTED"
+                        } else {
+                            ""
+                        }
+                    ),
+                    (Some(_), None) => format!("{what}  waiting for music"),
+                }
+            }
+        }
+    }
+
+    /// A slide change at audio time `t`. Applied once the audio reaches `t`.
+    pub fn push_live(&mut self, t: f64, slide: Option<LiveSlide>) {
+        self.pending.push_back((t, slide));
+    }
+
+    /// Feed decimated mono samples.
+    pub fn push_samples(&mut self, samples: &[f32]) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut frames = std::mem::take(&mut self.frames_buf);
+        frames.clear();
+        self.features.push(samples, &mut frames);
+        for fr in &frames {
+            let t = fr.end as f64 / f64::from(self.sample_rate);
+            self.apply_pending(t, &mut events);
+            self.frame(t, fr, &mut events);
+        }
+        let end = self.samples + samples.len() as u64;
+        self.samples = end;
+        let now = self.now();
+        self.apply_pending(now, &mut events);
+        self.frames_buf = frames;
+        events
+    }
+
+    /// Apply every remaining slide change and close the open slide.
+    pub fn finish(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        let now = self.now();
+        while let Some((t, s)) = self.pending.pop_front() {
+            self.change(t.min(now), s, &mut events);
+        }
+        if let Some(o) = self.open.take() {
+            events.push(Event::Segment(self.close(
+                o,
+                now,
+                "recording stopped",
+                false,
+            )));
+        }
+        events
+    }
+
+    fn apply_pending(&mut self, t: f64, events: &mut Vec<Event>) {
+        while self.pending.front().is_some_and(|(at, _)| *at <= t) {
+            if let Some((at, s)) = self.pending.pop_front() {
+                self.change(at, s, events);
+            }
+        }
+    }
+
+    fn change(&mut self, t: f64, slide: Option<LiveSlide>, events: &mut Vec<Event>) {
+        if slide == self.live {
+            return;
+        }
+        events.push(Event::Live {
+            t,
+            slide: slide.clone(),
+        });
+        if let Some(o) = self.open.take() {
+            let (ended_by, learnable) = match (&slide, &o.slide) {
+                (None, _) => ("cleared", false),
+                (Some(n), p) if n.id == p.id && n.position == p.position + 1 => {
+                    ("next slide", true)
+                }
+                (Some(n), p) if n.id == p.id && n.position + 1 == p.position => {
+                    ("previous slide", false)
+                }
+                (Some(n), p) if n.id == p.id => ("other slide", false),
+                (Some(_), _) => ("other item", false),
+            };
+            events.push(Event::Segment(self.close(o, t, ended_by, learnable)));
+        }
+        self.live = slide.clone();
+        if let Some(s) = slide {
+            let kind = s.kind();
+            let (followers, reference) = match self.refs.get(&s.title, &kind) {
+                Some((frames, source, _)) => (
+                    SHIFTS
+                        .iter()
+                        .map(|&sh| Follower::new(frames.clone(), sh))
+                        .collect(),
+                    Some(source),
+                ),
+                None => (Vec::new(), None),
+            };
+            self.open = Some(Open {
+                slide: s,
+                kind,
+                start: t,
+                frames: Vec::new(),
+                followers,
+                reference,
+                suggestion: None,
+            });
+        }
+    }
+
+    fn close(&mut self, o: Open, end: f64, ended_by: &str, learnable: bool) -> Segment {
+        let dur = end - o.start;
+        let fresh = self
+            .refs
+            .get(&o.slide.title, &o.kind)
+            .is_some_and(|(_, _, fresh)| fresh);
+        let learned = learnable
+            && !fresh
+            && (LEARN_MIN_S..=LEARN_MAX_S).contains(&dur)
+            && o.frames.iter().any(|c| c.iter().any(|v| *v != 0.0));
+        let progress_at_end = o.best().map(|(_, p)| p.progress);
+        let seg = Segment {
+            title: o.slide.title.clone(),
+            group: o.slide.group.clone(),
+            position: o.slide.position,
+            total: o.slide.total,
+            start: o.start,
+            end,
+            ended_by: ended_by.into(),
+            reference: o.reference.clone(),
+            suggested: o.suggestion.map(|s| s.0),
+            delta: o.suggestion.map(|s| s.0 - end),
+            confidence: o.suggestion.map(|s| s.1),
+            progress_at_end,
+            learned,
+        };
+        if learned {
+            self.refs.map.insert(
+                (o.slide.title, o.kind),
+                (Arc::new(o.frames), "this session".into(), true),
+            );
+        }
+        seg
+    }
+
+    fn frame(&mut self, t: f64, fr: &Frame, events: &mut Vec<Event>) {
+        self.level_db = fr.db;
+        let mut status_progress = None;
+        let mut status_conf = None;
+        if let Some(o) = self.open.as_mut() {
+            o.frames.push(fr.chroma);
+            for f in &mut o.followers {
+                f.push(&fr.chroma);
+            }
+            if let Some((len, shift, p)) = o.best().map(|(f, p)| (f.len(), f.shift, p)) {
+                status_progress = Some(p.progress);
+                status_conf = Some(p.confidence());
+                let heard = p.frames as f32 / len as f32;
+                if o.suggestion.is_none()
+                    && heard >= MIN_HEARD
+                    && p.index + END_FRAMES + 1 >= len
+                    && p.confidence() >= MIN_CONFIDENCE
+                {
+                    let conf = p.confidence();
+                    o.suggestion = Some((t, conf));
+                    events.push(Event::Suggest {
+                        t,
+                        title: o.slide.title.clone(),
+                        group: o.slide.group.clone(),
+                        position: o.slide.position,
+                        confidence: round3(conf),
+                        progress: round3(p.progress),
+                        shift,
+                        reference: o.reference.clone().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+        if t - self.last_status >= STATUS_EVERY_S {
+            self.last_status = t;
+            events.push(Event::Status {
+                t,
+                level_db: (fr.db * 10.0).round() / 10.0,
+                progress: status_progress.map(round3),
+                confidence: status_conf.map(round3),
+            });
+        }
+    }
+}
+
+fn round3(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slide(group: &str, position: usize) -> LiveSlide {
+        LiveSlide {
+            id: "p1".into(),
+            title: "Hymn".into(),
+            group: group.into(),
+            position,
+            total: 4,
+        }
+    }
+
+    #[test]
+    fn kinds() {
+        assert_eq!(slide("Verse 2", 1).kind(), "verse");
+        assert_eq!(slide("Chorus", 1).kind(), "chorus");
+        assert_eq!(slide("  ", 1).kind(), "slide");
+        assert_eq!(slide("V3", 1).kind(), "v");
+    }
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(safe_name("Holy, Holy, Holy!"), "Holy, Holy, Holy_");
+        assert_eq!(safe_name("a/b\\c:d"), "a_b_c_d");
+        assert_eq!(safe_name("..."), "untitled");
+    }
+}

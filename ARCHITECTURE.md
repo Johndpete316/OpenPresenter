@@ -68,6 +68,7 @@ pro6, doc, render ─────► pp6tool (pp6tool.exe)
 | `web` | Phone remote: server, PIN auth, WebSocket pushes, slide images | `opcore`, `render` |
 | `app` | The program: windows, event loop, operator UI, editor, output thread, workers | all of the above |
 | `pp6tool` | CLI: library report, round-trip check, bulk rescale, render to PNG, convert | `pro6`, `doc`, `render` |
+| `listen` | `oplisten.exe` prototype: records the piano feed and logs suggested slide changes. A separate program that only reads the phone remote; nothing in the app depends on it ([`docs/oplisten.md`](docs/oplisten.md)) | — |
 
 `pro6`, `doc`, `opcore` and `render` build and test with no window, GPU or mpv, which is
 why most behaviour is covered by plain `cargo test`.
