@@ -67,6 +67,12 @@ struct ListenArgs {
     /// Confidence needed to auto-advance, 0.5-1.
     #[arg(long, default_value_t = 0.95)]
     threshold: f32,
+    /// Don't save references learned in this run (no question at the end).
+    #[arg(long)]
+    discard_refs: bool,
+    /// Delete this run's recording folder when it stops (no question at the end).
+    #[arg(long)]
+    discard_recording: bool,
 }
 
 #[derive(Args)]
@@ -291,18 +297,11 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     } else if can_auto {
         println!("Auto-advance is off (type a + Enter to turn it on).");
     }
-    let (toggle_tx, toggle_rx) = crossbeam_channel::bounded::<()>(8);
-    if can_auto && interactive {
-        let _ = std::thread::Builder::new()
-            .name("keys".into())
-            .spawn(move || {
-                for line in std::io::stdin().lock().lines() {
-                    let Ok(line) = line else { return };
-                    if line.trim().eq_ignore_ascii_case("a") && toggle_tx.send(()).is_err() {
-                        return;
-                    }
-                }
-            });
+    // Typed lines (a = auto on/off, q = stop, answers at the end), read on their own
+    // thread so the loop never waits for the keyboard.
+    let lines = interactive.then(stdin_lines);
+    if interactive {
+        println!("Type q + Enter (or press Ctrl+C) to stop.");
     }
     let mut last_auto: Option<Instant> = None;
 
@@ -315,18 +314,22 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     let mut warned_stall = false;
     let mut dropped_seen = 0;
     while !stop.load(Ordering::SeqCst) {
-        while toggle_rx.try_recv().is_ok() {
-            let on = !auto_on.load(Ordering::SeqCst);
-            auto_on.store(on, Ordering::SeqCst);
-            let message = format!("auto-advance turned {}", if on { "ON" } else { "off" });
-            eprintln!("\n{}  {message}", clock(engine.now()));
-            write(
-                &mut output,
-                &Event::Note {
-                    t: engine.now(),
-                    message,
-                },
-            );
+        while let Some(line) = lines.as_ref().and_then(|l| l.try_recv().ok()) {
+            if line.eq_ignore_ascii_case("q") {
+                stop.store(true, Ordering::SeqCst);
+            } else if line.eq_ignore_ascii_case("a") && can_auto {
+                let on = !auto_on.load(Ordering::SeqCst);
+                auto_on.store(on, Ordering::SeqCst);
+                let message = format!("auto-advance turned {}", if on { "ON" } else { "off" });
+                eprintln!("\n{}  {message}", clock(engine.now()));
+                write(
+                    &mut output,
+                    &Event::Note {
+                        t: engine.now(),
+                        message,
+                    },
+                );
+            }
         }
         while let Ok(m) = live_rx.try_recv() {
             match m {
@@ -509,7 +512,6 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         write(&mut output, &e);
     }
     write(&mut output, &Event::Stop { t: engine.now() });
-    let saved = engine.refs.save_new(&refs_dir, rate, &session);
     wav.finalize()
         .map_err(|e| format!("couldn't finish the recording: {e}"))?;
     let dir = output.dir().to_path_buf();
@@ -517,17 +519,77 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         .finish()
         .map_err(|e| format!("couldn't write the summary: {e}"))?;
     println!("\n{summary}");
-    println!(
-        "Learned {} new reference(s) into {}",
-        saved.len(),
-        refs_dir.display()
-    );
-    println!("Saved: {}", dir.display());
-    println!("Open audio.wav in Audacity, then File > Import > Labels... > labels.txt.");
-    if interactive && std::env::args().len() <= 1 {
-        prompt("Press Enter to close.");
+    // Ask what to keep (testing runs often shouldn't teach it anything).
+    let ask = |q: &str| -> Option<bool> {
+        let l = lines.as_ref()?;
+        print!("{q} ");
+        let _ = std::io::stdout().flush();
+        let ans = l.recv().ok()?;
+        Some(!(ans.eq_ignore_ascii_case("n") || ans.eq_ignore_ascii_case("no")))
+    };
+    let new_refs = engine.refs.new_count();
+    let save_refs = if a.discard_refs || new_refs == 0 {
+        false
+    } else {
+        ask(&format!(
+            "Save the {new_refs} reference(s) learned in this run for next time? (Y/n):"
+        ))
+        .unwrap_or(true)
+    };
+    if save_refs {
+        let saved = engine.refs.save_new(&refs_dir, rate, &session);
+        println!(
+            "Saved {} reference(s) into {}",
+            saved.len(),
+            refs_dir.display()
+        );
+    } else if new_refs > 0 {
+        println!("References from this run were not saved.");
+    }
+    let keep = !a.discard_recording
+        && ask(&format!("Keep this recording ({})? (Y/n):", dir.display())).unwrap_or(true);
+    if keep {
+        println!("Saved: {}", dir.display());
+        println!("Open audio.wav in Audacity, then File > Import > Labels... > labels.txt.");
+    } else {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => println!("Recording deleted."),
+            Err(e) => println!("Couldn't delete {}: {e}", dir.display()),
+        }
+    }
+    if std::env::args().len() <= 1 {
+        let _ = ask("Press Enter to close.");
     }
     Ok(())
+}
+
+/// Lines typed in the console, trimmed. The reader thread ends at end of input.
+fn stdin_lines() -> crossbeam_channel::Receiver<String> {
+    let (tx, rx) = crossbeam_channel::bounded(32);
+    let _ = std::thread::Builder::new()
+        .name("keys".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let mut errors = 0;
+            loop {
+                let mut s = String::new();
+                match stdin.lock().read_line(&mut s) {
+                    Ok(0) => return,
+                    Ok(_) => {
+                        if tx.send(s.trim().to_owned()).is_err() {
+                            return;
+                        }
+                    }
+                    // Ctrl+C can interrupt a console read on Windows; keep listening.
+                    Err(_) if errors < 50 => {
+                        errors += 1;
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+    rx
 }
 
 /// Never auto-advance twice within this long.

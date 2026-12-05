@@ -23,7 +23,10 @@ Gives `target\release\oplisten.exe`. It isn't part of the installer.
 	- whether to auto-advance above 95% confidence (Enter = no).
 4. Run the service as normal. The console shows the level, what's live, and `SUGGEST` lines when it would have advanced.
 5. Type **a** and Enter at any time to turn auto-advance on or off.
-6. After the service press **Ctrl+C** in its window. It writes a summary and closes the files.
+6. After the service type **q** and Enter (or press **Ctrl+C**). It writes the summary, then asks:
+	- whether to save the references learned in this run (say **n** for test runs you don't want it to learn from),
+	- whether to keep the recording (**n** deletes that run's folder).
+	Enter means yes to both. `--discard-refs` and `--discard-recording` answer no without asking.
 For a mixer channel other than a mono mix, add `--channel 1` (or 2, ...). `oplisten devices` lists inputs. Below-normal priority, if wanted: `start /belownormal oplisten.exe`.
 ## What it does
 - Each live slide is one pass of a verse or chorus (one verse per slide).

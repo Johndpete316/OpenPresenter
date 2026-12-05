@@ -266,6 +266,11 @@ impl Refs {
         self.map.is_empty()
     }
 
+    /// References learned in this session (not yet saved).
+    pub fn new_count(&self) -> usize {
+        self.map.values().filter(|(_, _, fresh)| *fresh).count()
+    }
+
     fn get(&self, title: &str, kind: &str) -> Option<RefEntry> {
         self.map.get(&(title.to_owned(), kind.to_owned())).cloned()
     }
