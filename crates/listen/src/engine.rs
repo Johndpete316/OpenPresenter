@@ -193,6 +193,9 @@ pub struct Segment {
     pub ended_by: String,
     /// Where the reference came from (`None`: nothing to follow yet).
     pub reference: Option<String>,
+    /// The reference pass that matched best ("Verse 2 (2026-12-05 120801)").
+    #[serde(default)]
+    pub matched: Option<String>,
     /// When the listener suggested advancing, and how far that was from the
     /// operator's change (negative = the suggestion came first).
     pub suggested: Option<f64>,
@@ -210,6 +213,10 @@ pub struct Segment {
 pub struct Reference {
     pub title: String,
     pub kind: String,
+    /// The slide group it was learned from ("Verse 2"); older files only have
+    /// `kind`, which stands in for it.
+    #[serde(default)]
+    pub group: String,
     pub sample_rate: u32,
     pub hop: usize,
     /// "this session" or the session it was learned in.
@@ -217,19 +224,47 @@ pub struct Reference {
     pub frames: Vec<Chroma>,
 }
 
-/// A reference's frames, where it came from, and whether it was learned this session.
-type RefEntry = (Arc<Vec<Chroma>>, String, bool);
+/// One learned pass of a part.
+#[derive(Clone)]
+pub struct RefPass {
+    /// Slide group it came from ("Verse 2"), or the part ("verse") in one-per-part mode.
+    pub group: String,
+    pub frames: Arc<Vec<Chroma>>,
+    pub source: String,
+    /// Learned in this session (not saved yet).
+    pub fresh: bool,
+}
 
-/// References by (hymn title, part).
+impl RefPass {
+    /// "Verse 2 (2026-12-05 120801)".
+    pub fn label(&self) -> String {
+        format!("{} ({})", self.group, self.source)
+    }
+}
+
+/// References by (hymn title, part). With `per_verse` every slide group keeps its
+/// own pass (Verse 1, Verse 2, ...), and a pass is followed against all of its
+/// part's passes; otherwise one pass per part, as at first.
 #[derive(Default)]
 pub struct Refs {
-    map: HashMap<(String, String), RefEntry>,
+    map: HashMap<(String, String), Vec<RefPass>>,
+    pub per_verse: bool,
 }
 
 impl Refs {
+    pub fn empty(per_verse: bool) -> Self {
+        Self {
+            per_verse,
+            ..Self::default()
+        }
+    }
+
     /// Load every `*.json` reference under `dir` recorded at `sample_rate`.
-    pub fn load(dir: &Path, sample_rate: u32) -> (Self, Vec<String>) {
-        let mut refs = Self::default();
+    pub fn load(dir: &Path, sample_rate: u32, per_verse: bool) -> (Self, Vec<String>) {
+        let mut refs = Self {
+            per_verse,
+            ..Self::default()
+        };
         let mut notes = Vec::new();
         let Ok(entries) = std::fs::read_dir(dir) else {
             return (refs, notes);
@@ -257,9 +292,20 @@ impl Refs {
                         ));
                     }
                     Some(r) if r.sample_rate == sample_rate && r.hop == HOP => {
-                        refs.map.insert(
-                            (r.title.clone(), r.kind.clone()),
-                            (Arc::new(r.frames), r.source, false),
+                        let group = if r.group.is_empty() || !per_verse {
+                            r.kind.clone()
+                        } else {
+                            r.group.clone()
+                        };
+                        refs.insert(
+                            &r.title,
+                            &r.kind,
+                            RefPass {
+                                group,
+                                frames: Arc::new(r.frames),
+                                source: r.source,
+                                fresh: false,
+                            },
                         );
                     }
                     Some(r) => notes.push(format!(
@@ -273,49 +319,95 @@ impl Refs {
         (refs, notes)
     }
 
+    /// Add or replace (same group) a pass.
+    fn insert(&mut self, title: &str, kind: &str, pass: RefPass) {
+        let v = self
+            .map
+            .entry((title.to_owned(), kind.to_owned()))
+            .or_default();
+        v.retain(|p| !p.group.eq_ignore_ascii_case(&pass.group));
+        v.push(pass);
+    }
+
+    /// Number of stored passes.
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.map.values().map(Vec::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.len() == 0
     }
 
-    /// References learned in this session (not yet saved).
+    /// Passes learned in this session (not yet saved).
     pub fn new_count(&self) -> usize {
-        self.map.values().filter(|(_, _, fresh)| *fresh).count()
+        self.map.values().flatten().filter(|p| p.fresh).count()
     }
 
-    fn get(&self, title: &str, kind: &str) -> Option<RefEntry> {
-        self.map.get(&(title.to_owned(), kind.to_owned())).cloned()
+    fn get(&self, title: &str, kind: &str) -> Vec<RefPass> {
+        self.map
+            .get(&(title.to_owned(), kind.to_owned()))
+            .cloned()
+            .unwrap_or_default()
     }
 
-    /// Write the references learned in this session to `dir/<hymn>/<part>.json`.
+    /// The group name a pass of `slide` is stored under.
+    fn group_of(&self, slide: &LiveSlide) -> String {
+        if self.per_verse {
+            slide.group.trim().to_owned()
+        } else {
+            slide.kind()
+        }
+    }
+
+    /// Whether a pass of this slide's group was already learned this session.
+    fn learned_fresh(&self, slide: &LiveSlide) -> bool {
+        let group = self.group_of(slide);
+        self.get(&slide.title, &slide.kind())
+            .iter()
+            .any(|p| p.fresh && p.group.eq_ignore_ascii_case(&group))
+    }
+
+    fn learn(&mut self, slide: &LiveSlide, frames: Vec<Chroma>) {
+        let group = self.group_of(slide);
+        self.insert(
+            &slide.title,
+            &slide.kind(),
+            RefPass {
+                group,
+                frames: Arc::new(frames),
+                source: "this session".into(),
+                fresh: true,
+            },
+        );
+    }
+
+    /// Write the passes learned in this session to `dir/<hymn>/<group>.json`.
     pub fn save_new(&self, dir: &Path, sample_rate: u32, session: &str) -> Vec<PathBuf> {
         let mut written = Vec::new();
-        for ((title, kind), (frames, _, fresh)) in &self.map {
-            if !fresh {
-                continue;
-            }
-            let folder = dir.join(safe_name(title));
-            let path = folder.join(format!("{}.json", safe_name(kind)));
-            let r = Reference {
-                title: title.clone(),
-                kind: kind.clone(),
-                sample_rate,
-                hop: HOP,
-                source: session.to_owned(),
-                frames: frames
-                    .iter()
-                    .map(|c| c.map(|v| (v * 1000.0).round() / 1000.0))
-                    .collect(),
-            };
-            let ok = std::fs::create_dir_all(&folder).is_ok()
-                && serde_json::to_string(&r)
-                    .ok()
-                    .is_some_and(|s| std::fs::write(&path, s).is_ok());
-            if ok {
-                written.push(path);
+        for ((title, kind), passes) in &self.map {
+            for p in passes.iter().filter(|p| p.fresh) {
+                let folder = dir.join(safe_name(title));
+                let path = folder.join(format!("{}.json", safe_name(&p.group.to_lowercase())));
+                let r = Reference {
+                    title: title.clone(),
+                    kind: kind.clone(),
+                    group: p.group.clone(),
+                    sample_rate,
+                    hop: HOP,
+                    source: session.to_owned(),
+                    frames: p
+                        .frames
+                        .iter()
+                        .map(|c| c.map(|v| (v * 1000.0).round() / 1000.0))
+                        .collect(),
+                };
+                let ok = std::fs::create_dir_all(&folder).is_ok()
+                    && serde_json::to_string(&r)
+                        .ok()
+                        .is_some_and(|s| std::fs::write(&path, s).is_ok());
+                if ok {
+                    written.push(path);
+                }
             }
         }
         written
@@ -340,14 +432,19 @@ pub fn safe_name(s: &str) -> String {
 
 struct Open {
     slide: LiveSlide,
-    kind: String,
     start: f64,
     frames: Vec<Chroma>,
     followers: Vec<Follower>,
+    /// For each follower: its reference pass's label and how many frames of it
+    /// have sound.
+    labels: Vec<String>,
+    ref_sounds: Vec<usize>,
+    /// "N reference(s)", or `None` with nothing to follow.
     reference: Option<String>,
     suggestion: Option<(f64, f32)>,
-    /// Frames with sound (not silence) in the reference, and heard so far.
-    ref_sound: usize,
+    /// Which pass the suggestion (or the end) matched best.
+    matched: Option<String>,
+    /// Frames with sound (not silence) heard so far.
     sound: usize,
     /// When sound was last heard.
     last_sound: f64,
@@ -356,9 +453,14 @@ struct Open {
 impl Open {
     /// The follower that matches best so far (lowest mean cost).
     fn best(&self) -> Option<(&Follower, Position)> {
+        self.best_index().map(|(i, p)| (&self.followers[i], p))
+    }
+
+    fn best_index(&self) -> Option<(usize, Position)> {
         self.followers
             .iter()
-            .filter_map(|f| f.last().map(|p| (f, p)))
+            .enumerate()
+            .filter_map(|(i, f)| f.last().map(|p| (i, p)))
             .min_by(|a, b| a.1.mean_cost.total_cmp(&b.1.mean_cost))
     }
 }
@@ -512,30 +614,34 @@ impl Engine {
         self.live = slide.clone();
         if let Some(s) = slide {
             let kind = s.kind();
-            let (followers, reference, ref_sound) = match self.refs.get(&s.title, &kind) {
-                Some((frames, source, _)) => (
-                    {
-                        let feats = Arc::new(Featurizer::all(self.mode, &frames));
-                        self.mode
-                            .shifts()
-                            .into_iter()
-                            .map(|sh| Follower::new(feats.clone(), sh, self.mode))
-                            .collect()
-                    },
-                    Some(source),
-                    frames.iter().filter(|c| !is_silent(c)).count(),
-                ),
-                None => (Vec::new(), None, 0),
+            let passes = self.refs.get(&s.title, &kind);
+            let mut followers = Vec::new();
+            let mut labels = Vec::new();
+            let mut ref_sounds = Vec::new();
+            for pass in &passes {
+                let feats = Arc::new(Featurizer::all(self.mode, &pass.frames));
+                let sound = pass.frames.iter().filter(|c| !is_silent(c)).count();
+                for sh in self.mode.shifts() {
+                    followers.push(Follower::new(feats.clone(), sh, self.mode));
+                    labels.push(pass.label());
+                    ref_sounds.push(sound);
+                }
+            }
+            let reference = match passes.len() {
+                0 => None,
+                1 => Some(passes[0].label()),
+                n => Some(format!("{n} passes")),
             };
             self.open = Some(Open {
                 slide: s,
-                kind,
                 start: t,
                 frames: Vec::new(),
                 followers,
+                labels,
+                ref_sounds,
                 reference,
                 suggestion: None,
-                ref_sound,
+                matched: None,
                 sound: 0,
                 last_sound: f64::NEG_INFINITY,
             });
@@ -544,16 +650,17 @@ impl Engine {
 
     fn close(&mut self, o: Open, end: f64, ended_by: &str, learnable: bool) -> Segment {
         let dur = end - o.start;
-        let fresh = self
-            .refs
-            .get(&o.slide.title, &o.kind)
-            .is_some_and(|(_, _, fresh)| fresh);
+        let fresh = self.refs.learned_fresh(&o.slide);
         let learned = learnable
             && !fresh
             && (LEARN_MIN_S..=LEARN_MAX_S).contains(&dur)
             && o.frames.iter().filter(|c| !is_silent(c)).count() as f64
                 >= LEARN_MIN_SOUND * o.frames.len() as f64;
         let progress_at_end = o.best().map(|(_, p)| p.progress);
+        let matched = o
+            .matched
+            .clone()
+            .or_else(|| o.best_index().map(|(i, _)| o.labels[i].clone()));
         let seg = Segment {
             title: o.slide.title.clone(),
             group: o.slide.group.clone(),
@@ -563,6 +670,7 @@ impl Engine {
             end,
             ended_by: ended_by.into(),
             reference: o.reference.clone(),
+            matched,
             suggested: o.suggestion.map(|s| s.0),
             delta: o.suggestion.map(|s| s.0 - end),
             confidence: o.suggestion.map(|s| s.1),
@@ -570,10 +678,7 @@ impl Engine {
             learned,
         };
         if learned {
-            self.refs.map.insert(
-                (o.slide.title, o.kind),
-                (Arc::new(o.frames), "this session".into(), true),
-            );
+            self.refs.learn(&o.slide, o.frames);
         }
         seg
     }
@@ -592,7 +697,10 @@ impl Engine {
             for f in &mut o.followers {
                 f.push(&fr.chroma);
             }
-            if let Some((len, shift, p)) = o.best().map(|(f, p)| (f.len(), f.shift, p)) {
+            if let Some((bi, len, shift, p)) = o
+                .best_index()
+                .map(|(i, p)| (i, o.followers[i].len(), o.followers[i].shift, p))
+            {
                 status_progress = Some(p.progress);
                 status_conf = Some(p.confidence());
                 let heard = p.frames as f32 / len as f32;
@@ -603,11 +711,12 @@ impl Engine {
                     && p.index + end_frames + 1 >= len
                     && p.confidence() >= MIN_CONFIDENCE
                     && o.sound > 0
-                    && o.sound as f64 >= MIN_SOUND * o.ref_sound as f64
+                    && o.sound as f64 >= MIN_SOUND * o.ref_sounds[bi] as f64
                     && t - o.last_sound <= RECENT_SOUND_S
                 {
                     let conf = p.confidence();
                     o.suggestion = Some((t, conf));
+                    o.matched = Some(o.labels[bi].clone());
                     events.push(Event::Suggest {
                         t,
                         id: o.slide.id.clone(),
@@ -619,7 +728,7 @@ impl Engine {
                         confidence: round3(conf),
                         progress: round3(p.progress),
                         shift,
-                        reference: o.reference.clone().unwrap_or_default(),
+                        reference: o.labels[bi].clone(),
                     });
                 }
             }

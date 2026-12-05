@@ -365,3 +365,37 @@ fn silence_never_suggests() {
         .collect();
     assert!(!segs[0].learned, "{:?}", segs[0]);
 }
+
+#[test]
+fn per_verse_references_learn_every_verse() {
+    let s = song(
+        &[
+            ("Verse 1", 0.75, 0),
+            ("Verse 2", 0.82, 0),
+            ("Verse 3", 0.70, 0),
+            ("Verse 4", 0.90, 0),
+        ],
+        0.4,
+    );
+    let mut e = Engine::new(RATE, Refs::empty(true), Match::Notes);
+    for (t, sl) in &s.changes {
+        e.push_live(*t, sl.clone());
+    }
+    let mut events = Vec::new();
+    for chunk in s.audio.chunks(3000) {
+        events.extend(e.push_samples(chunk));
+    }
+    events.extend(e.finish());
+    let segs: Vec<Segment> = events
+        .into_iter()
+        .filter_map(|ev| match ev {
+            Event::Segment(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    check(&segs, &[1, 2]);
+    // Every verse that ended with a next-slide press is kept, under its own name.
+    assert!(segs[0].learned && segs[1].learned && segs[2].learned);
+    assert_eq!(segs[2].reference.as_deref(), Some("2 passes"));
+    assert_eq!(e.refs.new_count(), 3);
+}

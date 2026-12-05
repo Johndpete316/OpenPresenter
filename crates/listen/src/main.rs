@@ -68,6 +68,10 @@ struct ListenArgs {
     /// Compare passes by notes (pitch classes) or by chords (any key).
     #[arg(long = "match", value_enum, default_value_t = Match::Notes)]
     matching: Match,
+    /// Keep one reference per slide name (verse: Verse 1, Verse 2, ...) or one per
+    /// part (part: all verses share one).
+    #[arg(long, value_enum, default_value_t = RefsPer::Part)]
+    refs_per: RefsPer,
     /// Confidence needed to auto-advance: 0.92 or 92 (percent). Lowest allowed 50.
     #[arg(long, default_value_t = 0.95)]
     threshold: f32,
@@ -77,6 +81,13 @@ struct ListenArgs {
     /// Delete this run's recording folder when it stops (no question at the end).
     #[arg(long)]
     discard_recording: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum RefsPer {
+    #[default]
+    Part,
+    Verse,
 }
 
 #[derive(Args)]
@@ -89,6 +100,14 @@ struct ReplayArgs {
     /// Compare passes by notes (pitch classes) or by chords (any key).
     #[arg(long = "match", value_enum, default_value_t = Match::Notes)]
     matching: Match,
+    /// Keep one reference per slide name (verse: Verse 1, Verse 2, ...) or one per
+    /// part (part: all verses share one).
+    #[arg(long, value_enum, default_value_t = RefsPer::Part)]
+    refs_per: RefsPer,
+    /// Save the references this replay learns into this folder (to build them up
+    /// over several recorded runs).
+    #[arg(long)]
+    save_refs: Option<PathBuf>,
 }
 
 fn main() {
@@ -235,7 +254,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         },
     )
     .map_err(|e| format!("couldn't create {}: {e}", wav_path.display()))?;
-    let (refs, notes) = Refs::load(&refs_dir, rate);
+    let (refs, notes) = Refs::load(&refs_dir, rate, a.refs_per == RefsPer::Verse);
     let known = refs.len();
     let mut engine = Engine::new(rate, refs, a.matching);
     let write = |out: &mut Output, e: &Event| {
@@ -674,8 +693,8 @@ fn replay(a: &ReplayArgs) -> Result<(), String> {
     let text = std::fs::read_to_string(&events_path)
         .map_err(|e| format!("couldn't read {}: {e}", events_path.display()))?;
     let refs = match &a.refs {
-        Some(d) => Refs::load(d, rate).0,
-        None => Refs::default(),
+        Some(d) => Refs::load(d, rate, a.refs_per == RefsPer::Verse).0,
+        None => Refs::empty(a.refs_per == RefsPer::Verse),
     };
     let mut engine = Engine::new(rate, refs, a.matching);
     let mut lives = 0;
@@ -723,6 +742,14 @@ fn replay(a: &ReplayArgs) -> Result<(), String> {
         let _ = output.write(&e);
     }
     let _ = output.write(&Event::Stop { t: engine.now() });
+    if let Some(d) = &a.save_refs {
+        let name = a
+            .session
+            .file_name()
+            .map_or_else(|| "replay".into(), |n| n.to_string_lossy().into_owned());
+        let saved = engine.refs.save_new(d, rate, &name);
+        println!("Saved {} reference(s) into {}", saved.len(), d.display());
+    }
     let dir = output.dir().to_path_buf();
     let summary = output
         .finish()
