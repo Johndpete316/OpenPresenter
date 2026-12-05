@@ -911,12 +911,18 @@ impl Core {
     /// version, keeping the live slide (by UUID). Called on slide changes, so a save
     /// never changes what's on screen by itself.
     fn follow_saved(&mut self) {
-        let Some(live) = &self.s.live else { return };
-        let Some(d) = self.s.docs.get(&live.path).cloned() else {
-            return;
-        };
+        if let Some(l) = self.followed_live() {
+            self.s.live = Some(l);
+        }
+    }
+
+    /// The live state on the saved version of the live presentation, if it was saved
+    /// since it went live (see `follow_saved`).
+    fn followed_live(&self) -> Option<Live> {
+        let live = self.s.live.as_ref()?;
+        let d = self.s.docs.get(&live.path).cloned()?;
         if Arc::ptr_eq(&d, &live.doc) {
-            return;
+            return None;
         }
         let path = live.path.clone();
         let uuid = live
@@ -936,7 +942,7 @@ impl Core {
             };
             find_nearest(&order, probe, live.position.unwrap_or(0))
         });
-        self.s.live = Some(match found {
+        Some(match found {
             Some(pos) => Live {
                 path,
                 doc: d,
@@ -955,7 +961,7 @@ impl Core {
                 order: Arc::new(order),
                 position: None,
             },
-        });
+        })
     }
 
     fn start_loop(&mut self, at: Instant) {
@@ -1130,7 +1136,16 @@ impl Core {
     /// Video/Image panel asked to pre-load. Runs before every publish, so it follows
     /// every slide change, cue, arrangement change and load.
     fn refresh_media_next(&mut self) {
-        let upcoming = self.s.next_slide().and_then(|(path, doc, _, flat)| {
+        // Next follows a save first (`step` → `follow_saved`): predict on that version.
+        let next = match self.followed_live() {
+            Some(l) => {
+                let mut s = self.s.clone();
+                s.live = Some(l);
+                s.next_slide()
+            }
+            None => self.s.next_slide(),
+        };
+        let upcoming = next.and_then(|(path, doc, _, flat)| {
             let v = doc.slides().nth(flat)?.video.as_ref()?;
             Some(v.media.resolve(&path))
         });

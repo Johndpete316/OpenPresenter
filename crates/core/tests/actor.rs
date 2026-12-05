@@ -1317,6 +1317,29 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     core.send(Command::MediaPause);
     let s = wait(&rx, "slide shown again", |s| s.media_paused);
     assert_eq!(s.background_media.as_deref(), Some(panel.as_path()));
+    // A video given to the next slide and saved while this one is live is pre-loaded
+    // (Next will show the saved version).
+    let live = s.live.as_ref().unwrap();
+    let fourth = live.order[opcore::next_enabled(&live.order, live.position).unwrap()];
+    let mut v = doc::SlideVideo::new(doc::MediaRef {
+        path: "later.mp4".into(),
+        sha256: None,
+    });
+    v.end = doc::VideoEnd::Stop;
+    core.send(Command::Edit {
+        presentation: path.clone(),
+        edit: doc::Edit::SetSlideVideo {
+            group: fourth.group,
+            slide: fourth.slide,
+            video: Some(v),
+        },
+        accept_native: false,
+    });
+    core.send(Command::Save(path.clone()));
+    let later = dir.join("later.mp4");
+    wait(&rx, "saved video pre-loaded", |s| {
+        s.background_next.as_deref() == Some(later.as_path())
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

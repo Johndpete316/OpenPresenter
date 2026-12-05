@@ -134,8 +134,14 @@ impl Slide {
         let Some(v) = video else {
             if let Some(p) = pos {
                 // With the indentation before it.
+                // Only when nothing typed (`displayElements`) sits between them.
                 let from = match p.checked_sub(1).map(|q| &self.extra.element.children[q]) {
-                    Some(RawNode::Text(t)) if t.trim().is_empty() => p - 1,
+                    Some(RawNode::Text(t))
+                        if t.trim().is_empty()
+                            && self.combined_index(p - 1) + 1 == self.combined_index(p) =>
+                    {
+                        p - 1
+                    }
                     _ => p,
                 };
                 self.remove_raw_children(from..p + 1);
@@ -300,11 +306,12 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
         {
-            out.push(v);
+            out.push((h * 16 + l) as u8);
             i += 3;
         } else {
             out.push(b[i]);
@@ -382,6 +389,31 @@ mod tests {
         assert_eq!(m.out_point, Some(11992.0 / 600.0));
         assert_eq!(m.playback_behavior, Some(1));
         assert!(m.enabled);
+    }
+
+    #[test]
+    fn a_stray_percent_before_non_ascii_is_kept() {
+        assert_eq!(percent_decode("100%礼拝.mp4"), "100%礼拝.mp4");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("C%3A%5Cx"), r"C:\x");
+    }
+
+    #[test]
+    fn removing_keeps_whitespace_before_display_elements() {
+        // The cue right after `displayElements`, no whitespace between: the raw
+        // child before the cue is the indentation before the typed array.
+        let src = doc("").replace(
+            "          <array rvXMLIvarName=\"displayElements\" />\n",
+            &format!(
+                "          <array rvXMLIvarName=\"displayElements\" />{}\n",
+                VIDEO.trim_start()
+            ),
+        );
+        let mut d = parse(&src);
+        first(&mut d).set_background_video(None);
+        let out = crate::write_string(&d);
+        let expected = doc("");
+        assert_eq!(out, expected);
     }
 
     #[test]
