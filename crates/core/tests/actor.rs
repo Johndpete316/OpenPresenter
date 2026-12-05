@@ -945,8 +945,10 @@ fn start_loop_waits_for_loading_and_stops_at_end_without_loop_back() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Opened from the library (not in a playlist): Next past the end and Prev before
+/// the start just stay put, with no notice.
 #[test]
-fn stepping_past_a_presentation_outside_the_playlist_says_why() {
+fn stepping_past_a_presentation_outside_the_playlist_stays_put_quietly() {
     let render = fixture("render_1024x768.pro6");
     let (core, rx) = start(CoreConfig::default());
     core.send(Command::Open(render.clone()));
@@ -957,22 +959,30 @@ fn stepping_past_a_presentation_outside_the_playlist_says_why() {
     });
     wait(&rx, "end", |s| pos(s) == Some(3));
     core.send(Command::Next);
-    let s = wait(&rx, "hint", |s| {
-        s.notices
-            .iter()
-            .any(|n| n.text.contains("isn't in the playlist"))
-    });
-    assert_eq!(pos(&s), Some(3));
-    // Only once per presentation.
     core.send(Command::Next);
-    core.send(Command::ClearText); // marker
-    let s = wait(&rx, "marker", |s| !s.text_visible);
-    let hints = s
-        .notices
-        .iter()
-        .filter(|n| n.text.contains("isn't in the playlist"))
-        .count();
-    assert_eq!(hints, 1);
+    core.send(Command::ClearText); // marker: both Nexts have been handled
+    let s = wait(&rx, "marker after Next", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(3),
+        "Next past the end stays on the last slide"
+    );
+    core.send(Command::GoTo {
+        presentation: render.clone(),
+        position: 0,
+    });
+    wait(&rx, "start", |s| pos(s) == Some(0) && s.text_visible);
+    core.send(Command::Prev);
+    core.send(Command::ClearText); // marker: Prev has been handled
+    let s = wait(&rx, "marker after Prev", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(0),
+        "Prev before the start stays on the first slide"
+    );
+    assert!(s.notices.is_empty(), "unexpected notices: {:?}", s.notices);
 }
 
 /// John's report: after Clear during the Welcome loop, the cleared slide kept coming back.

@@ -174,8 +174,6 @@ struct Core {
     loading: Vec<PathBuf>,
     doc_lru: VecDeque<PathBuf>,
     pending_goto: Option<PendingGoTo>,
-    /// Presentation the "not in the playlist" hint was last shown for.
-    edge_hint_for: Option<PathBuf>,
     playlists_dir: Option<PathBuf>,
     /// Start Loop was asked for while this presentation was still loading.
     pending_loop: Option<PathBuf>,
@@ -209,7 +207,6 @@ impl Core {
             loading: Vec::new(),
             doc_lru: VecDeque::new(),
             pending_goto: None,
-            edge_hint_for: None,
             playlists_dir: config.playlists_dir.clone(),
             pending_loop: None,
             loop_suppressed: None,
@@ -1341,25 +1338,8 @@ impl Core {
         let index = match (current.map(|r| r.item), forward) {
             (None, _) => {
                 tracing::debug!(
-                    "live presentation isn't in the playlist; no next/previous item to step to"
+                    "live presentation isn't in the playlist; staying on the current slide"
                 );
-                // Say so once per presentation: silently doing nothing looks like a bug.
-                if self.edge_hint_for.as_ref() != Some(&live.path) {
-                    let path = live.path.clone();
-                    let name = path.file_stem().map_or_else(
-                        || path.display().to_string(),
-                        |n| n.to_string_lossy().into(),
-                    );
-                    self.edge_hint_for = Some(path);
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!(
-                            "{} '{name}'. It isn't in the playlist, so there's no {} presentation to go to. Drag it into the playlist (or double-click it in the library).",
-                            if forward { "End of" } else { "Start of" },
-                            if forward { "next" } else { "previous" },
-                        ),
-                    );
-                }
                 return;
             }
             (Some(i), true) => i + 1,
