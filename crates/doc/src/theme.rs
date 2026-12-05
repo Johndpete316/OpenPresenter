@@ -376,6 +376,7 @@ impl Theme {
                     hot_key: String::new(),
                     background: self.background,
                     background_image: self.background_image.clone(),
+                    pro6_background: false,
                     elements: vec![Element::Text(Box::new(text_box))],
                     timer: None,
                     video: None,

@@ -563,6 +563,7 @@ fn image_box(media: doc::MediaRef, frame: doc::Rect) -> doc::ImageBox {
         flip_v: false,
         media,
         adjust: doc::Adjust::default(),
+        fit: None,
         src: None,
     }
 }
@@ -817,4 +818,153 @@ fn fit_text_shrinks_until_it_fits_everywhere() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// `.pro6` shapes (public PP6 sample structure): rectangle with a centred line and
+/// group opacity, closed Bézier triangle, ellipse. Drawn at half size (960×540).
+#[test]
+fn pro6_shapes_are_drawn() {
+    let mut f = fonts();
+    let d = load("shapes_1920x1080.pro6");
+    let fr = render(&mut f, &d, 0, 960, 540).unwrap();
+    // Rectangle {100 100 400 200}, fill red, 20 px blue line centred on the edge, all at
+    // 50 %: inside is half-transparent red (premultiplied), the edge blue, no mix.
+    assert_eq!(px(&fr, 150, 100), [128, 0, 0, 128]);
+    assert_eq!(px(&fr, 50, 100), [0, 0, 128, 128]);
+    assert_eq!(px(&fr, 42, 42), [0, 0, 0, 0], "outside the line");
+    // Triangle (1000,500) (1300,100) (1600,500): white inside, nothing beside the apex.
+    assert_eq!(px(&fr, 650, 200), [255, 255, 255, 255]);
+    assert_eq!(px(&fr, 560, 100), [0, 0, 0, 0]);
+    // Circle in {100 600 300 300}: centre green, frame corner empty.
+    assert_eq!(px(&fr, 125, 375), [0, 255, 0, 255]);
+    assert_eq!(px(&fr, 52, 302), [0, 0, 0, 0]);
+    assert!(
+        fr.warnings
+            .iter()
+            .any(|w| w.message.contains("drop shadow isn't drawn")),
+        "the triangle's shadow is reported"
+    );
+    assert!(
+        !fr.warnings
+            .iter()
+            .any(|w| w.message.contains("aren't drawn"))
+    );
+}
+
+/// A text box fill with `bezelRadius` has round corners (it used to be square, with
+/// a warning).
+#[test]
+fn rounded_text_box_fill_is_drawn() {
+    let mut f = fonts();
+    let mut d = load("render_1024x768.pro6");
+    let b = first_box(&mut d, 0);
+    b.fill = Some(doc::Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    b.corner_radius = 60.0;
+    let r = b.frame;
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert!(fr.warnings.iter().all(|w| !w.message.contains("rounded")));
+    let (x, y) = (r.x as u32, r.y as u32);
+    assert_eq!(px(&fr, x + 2, y + 2)[3], 0, "corner cut off");
+    assert_eq!(px(&fr, x + 60, y + 2), [255, 0, 0, 255], "top edge filled");
+    assert_eq!(px(&fr, x + 2, y + 60), [255, 0, 0, 255], "left edge filled");
+}
+
+/// `scaleBehavior="3"` images cover their box, cropping the middle; the default
+/// stretches.
+#[test]
+fn fill_scaled_image_covers_its_box() {
+    let mut f = fonts();
+    let dir = std::env::temp_dir().join(format!("op-fill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("quarter.png");
+    // 64×32: left quarter red, the rest blue.
+    image::RgbaImage::from_fn(64, 32, |x, _| {
+        if x < 16 {
+            image::Rgba([220, 40, 40, 255])
+        } else {
+            image::Rgba([40, 40, 220, 255])
+        }
+    })
+    .save(&png)
+    .unwrap();
+    let mut d = load("render_1024x768.pro6");
+    let media = doc::MediaRef {
+        path: png.to_string_lossy().into_owned(),
+        sha256: None,
+    };
+    // A tall box: covering it keeps only the middle eighth of the picture (all blue);
+    // stretching keeps the red quarter on the left.
+    let frame = doc::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 400.0,
+    };
+    let mut fill = image_box(media.clone(), frame);
+    fill.fit = Some(doc::Fit::Fill);
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(fill))];
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&fr, 10, 200), [40, 40, 220, 255]);
+    assert_eq!(px(&fr, 90, 390), [40, 40, 220, 255]);
+    assert_eq!(px(&fr, 101, 200)[3], 0, "nothing outside the box");
+
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(image_box(media, frame)))];
+    let stretched = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&stretched, 10, 200), [220, 40, 40, 255]);
+    assert_eq!(px(&stretched, 90, 200), [40, 40, 220, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fit shows the whole picture with clear bars; a box with a fractional size and a
+/// big picture doesn't crash Fill (the picture is sized from the rounded box).
+#[test]
+fn fit_scaled_image_keeps_its_shape_and_odd_boxes_are_safe() {
+    let mut f = fonts();
+    let dir = std::env::temp_dir().join(format!("op-fit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("wide.png");
+    image::RgbaImage::from_pixel(3000, 2000, image::Rgba([40, 40, 220, 255]))
+        .save(&png)
+        .unwrap();
+    let media = doc::MediaRef {
+        path: png.to_string_lossy().into_owned(),
+        sha256: None,
+    };
+    let mut d = load("render_1024x768.pro6");
+    // 3:2 picture in a 100×400 box: 100×67 in the middle, clear above and below.
+    let mut fit = image_box(
+        media.clone(),
+        doc::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 400.0,
+        },
+    );
+    fit.fit = Some(doc::Fit::Fit);
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(fit))];
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&fr, 50, 200), [40, 40, 220, 255]);
+    assert_eq!(px(&fr, 50, 20)[3], 0, "bar above");
+    assert_eq!(px(&fr, 50, 380)[3], 0, "bar below");
+
+    let mut fill = image_box(
+        media,
+        doc::Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 400.5,
+            height: 50.0,
+        },
+    );
+    fill.fit = Some(doc::Fit::Fill);
+    d.groups[0].slides[0].elements = vec![doc::Element::Image(Box::new(fill))];
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert_eq!(px(&fr, 400, 30), [40, 40, 220, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

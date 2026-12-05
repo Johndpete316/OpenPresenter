@@ -144,6 +144,7 @@ pub(crate) fn convert(p: &pro6::Document) -> Document {
                                             None => Element::Pro6(Pro6Element {
                                                 uuid,
                                                 kind: raw.name.clone(),
+                                                shape: shape(raw).map(Box::new),
                                                 src: Some(k),
                                             }),
                                         }
@@ -160,7 +161,8 @@ pub(crate) fn convert(p: &pro6::Document) -> Document {
                                     .background_color
                                     .filter(|_| draws_background(&s.extra.element))
                                     .map(rgba),
-                                background_image: None,
+                                background_image: background_image(s),
+                                pro6_background: background_image(s).is_some(),
                                 elements,
                                 timer: timings.as_ref().and_then(|t| t.timers.get(&s.uuid)).map(
                                     |t| SlideTimer {
@@ -221,11 +223,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        // Bytes, not `&s[..]`: a stray `%` before non-ASCII text isn't a char boundary.
+        let hex = |c: u8| (c as char).to_digit(16);
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
         {
-            out.push(v);
+            out.push((h * 16 + l) as u8);
             i += 3;
         } else {
             out.push(b[i]);
@@ -235,23 +239,210 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The values PP6 writes for an image drawn plainly (seen in real files). Anything
-/// else (scaling, offsets, fill, shadow, stroke, rounded corners) isn't understood
-/// yet, so such elements are kept as raw `.pro6` and not drawn.
+/// The values PP6 writes for an image that can be drawn (seen in real files and the
+/// public samples). Anything else (offsets, fill, shadow, stroke, rounded corners,
+/// other scale modes) isn't understood yet, so such elements are kept as raw `.pro6`
+/// and not drawn. `scaleSize` is accepted whatever it says and ignored: the one
+/// non-default value seen (`{0.7075792, 1}`, a thin divider line) draws the same
+/// stretched to its box. Unverified.
 fn plain_image_attrs(raw: &pro6::raw::RawElement) -> bool {
     let is = |name: &str, ok: &[&str]| {
         raw.attr(name)
             .is_none_or(|a| ok.contains(&a.raw_value.as_str()))
     };
-    is("drawingFill", &["false"])
-        && is("drawingShadow", &["false"])
-        && is("drawingStroke", &["false"])
+    is("drawingFill", &["false", "0"])
+        && is("drawingShadow", &["false", "0"])
+        && is("drawingStroke", &["false", "0"])
         && is("bezelRadius", &["0"])
-        && is("scaleBehavior", &["0"])
-        && is("scaleSize", &["{1, 1}"])
-        && is("imageOffset", &["{0, 0}"])
-        && is("flippedHorizontally", &["0", "1"])
-        && is("flippedVertically", &["0", "1"])
+        && image_fit(raw_attr(raw, "scaleBehavior").as_deref()).is_some()
+        && is("imageOffset", &["{0, 0}", "{0.0, 0.0}"])
+        && is("flippedHorizontally", &["0", "1", "false", "true"])
+        && is("flippedVertically", &["0", "1", "false", "true"])
+}
+
+/// `scaleBehavior` as far as it's known: `Some(None)` stretches to the box (0, the
+/// default on every plain image), `Some(Some(Fill))` covers it, cropping (3: seen on a
+/// template's cloud band and on a slide background, assumed from how they look; PP7's
+/// enum differs). Other codes: `None`, not understood.
+fn image_fit(v: Option<&str>) -> Option<Option<Fit>> {
+    match v.map(str::trim) {
+        None | Some("0") => Some(None),
+        Some("3") => Some(Some(Fit::Fill)),
+        _ => None,
+    }
+}
+
+/// The slide's background image (`backgroundMediaCue` holding an `RVImageElement`),
+/// when it's on. A video there is left to [`pro6::video`].
+fn background_image(s: &pro6::Slide) -> Option<BackgroundImage> {
+    let m = s.background_media()?;
+    if m.kind != pro6::video::MediaKind::Image || !m.enabled || m.path.is_empty() {
+        return None;
+    }
+    let scale = m.scale_behavior.map(|v| v.to_string());
+    // Recognised codes as for images (0 stretches); an unknown one fills, as PP7 does
+    // by default.
+    let fit = match image_fit(scale.as_deref()) {
+        Some(Some(f)) => f,
+        Some(None) if scale.is_some() => Fit::Stretch,
+        _ => Fit::Fill,
+    };
+    Some(BackgroundImage {
+        media: MediaRef {
+            path: m.path,
+            sha256: None,
+        },
+        fit,
+        adjust: Adjust::default(),
+    })
+}
+
+/// Fill in what newer versions read from the original `.pro6` but a document saved
+/// by an older version doesn't have: slide background pictures (only where the slide
+/// never had one read, see [`Slide::pro6_background`]) and shape drawings.
+pub(crate) fn refresh_from_pro6(doc: &mut Document) {
+    let Some(origin) = doc.pro6.clone() else {
+        return;
+    };
+    let base = convert(&origin);
+    let mut slides = HashMap::new();
+    let mut shapes = HashMap::new();
+    for s in base.groups.iter().flat_map(|g| &g.slides) {
+        if let Some(k) = s.src.as_deref() {
+            slides.insert(k, s);
+        }
+        for e in &s.elements {
+            if let (Element::Pro6(p), Some(k)) = (e, e.src()) {
+                shapes.insert(k, p.shape.clone());
+            }
+        }
+    }
+    for s in doc.groups.iter_mut().flat_map(|g| &mut g.slides) {
+        let Some(b) = s.src.as_deref().and_then(|k| slides.get(k)) else {
+            continue;
+        };
+        if !s.pro6_background && s.background_image.is_none() && b.pro6_background {
+            s.background_image.clone_from(&b.background_image);
+            s.pro6_background = true;
+        }
+        for e in &mut s.elements {
+            if let Element::Pro6(p) = e
+                && p.shape.is_none()
+                && let Some(sh) = p.src.as_deref().and_then(|k| shapes.get(k))
+            {
+                p.shape.clone_from(sh);
+            }
+        }
+    }
+}
+
+/// `{x, y}` as PP writes points and sizes.
+fn parse_point(s: &str) -> Option<(f64, f64)> {
+    let inner = s.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let (x, y) = inner.split_once(',')?;
+    let (x, y) = (x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// The drawing of an `RVShapeElement` (a rectangle) or `RVBezierPathElement`
+/// (ellipse, rectangle or freeform path), or `None` for anything else.
+///
+/// Read from the "v6 - Feature Test" sample (ChrisMBarr/ProPresenter-Parser, PP6 build
+/// 6016): fill = `fillColor` when `drawingFill`, line = the `stroke` dictionary when
+/// `drawingStroke`; `RVPoint`s are in canvas pixels (not relative to the frame).
+/// Assumed: the line is centred on the outline, as in Cocoa; rotation as for text.
+fn shape(raw: &pro6::raw::RawElement) -> Option<Shape> {
+    let path = match raw.name.as_str() {
+        "RVShapeElement" => ShapePath::Rectangle,
+        "RVBezierPathElement" => {
+            let flag = |n: &str| raw_attr(raw, n).is_some_and(|v| v == "1" || v == "true");
+            if flag("isCircle") {
+                ShapePath::Ellipse
+            } else if flag("isRectangle") {
+                ShapePath::Rectangle
+            } else {
+                let arr = raw
+                    .elements()
+                    .map(|(_, e)| e)
+                    .find(|e| e.name == "array" && e.ivar_name() == Some("points"))?;
+                let points = arr
+                    .elements()
+                    .filter(|(_, e)| e.name == "RVPoint")
+                    .map(|(_, e)| {
+                        let p = |n: &str| raw_attr(e, n).and_then(|v| parse_point(&v));
+                        let point = p("point")?;
+                        Some(BezierPoint {
+                            point,
+                            behind: p("behindControlPoint").unwrap_or(point),
+                            front: p("frontControlPoint").unwrap_or(point),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                if points.len() < 2 {
+                    return None;
+                }
+                ShapePath::Bezier {
+                    points,
+                    closed: flag("shouldClose"),
+                }
+            }
+        }
+        _ => return None,
+    };
+    let (_, r) = raw_position(raw)?;
+    let num = |name: &str, default: f64| {
+        raw_attr(raw, name)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
+    };
+    let flag = |n: &str| raw_attr(raw, n).is_some_and(|v| v == "1" || v == "true");
+    let fill = flag("drawingFill")
+        .then(|| raw_attr(raw, "fillColor").and_then(|c| pro6::Rgba::parse(&c)))
+        .flatten()
+        .map(rgba);
+    let stroke = flag("drawingStroke")
+        .then(|| {
+            let dict = raw
+                .elements()
+                .map(|(_, e)| e)
+                .find(|e| e.name == "dictionary" && e.ivar_name() == Some("stroke"))?;
+            let key = |name: &str, key: &str| {
+                dict.elements()
+                    .map(|(_, e)| e)
+                    .find(|e| {
+                        e.name == name
+                            && e.attr("rvXMLDictionaryKey").map(|a| a.raw_value.as_str())
+                                == Some(key)
+                    })
+                    .and_then(|e| e.text().ok())
+            };
+            let width = key("NSNumber", "RVShapeElementStrokeWidthKey")?
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|w| w.is_finite() && *w > 0.0)?;
+            let color = key("NSColor", "RVShapeElementStrokeColorKey")
+                .and_then(|c| pro6::Rgba::parse(&c))
+                .map_or(BLACK, rgba);
+            Some(Outline { width, color })
+        })
+        .flatten();
+    Some(Shape {
+        frame: Rect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        },
+        rotation: num("rotation", 0.0),
+        opacity: num("opacity", 1.0),
+        fill,
+        stroke,
+        corner_radius: num("bezelRadius", 0.0).max(0.0),
+        path,
+        shadow: flag("drawingShadow"),
+    })
 }
 
 fn raw_attr(raw: &pro6::raw::RawElement, name: &str) -> Option<String> {
@@ -290,6 +481,7 @@ fn image_box(raw: &pro6::raw::RawElement, uuid: &str) -> Option<ImageBox> {
             .unwrap_or(default)
     };
     let flag = |name: &str| raw_attr(raw, name).is_some_and(|v| v == "1" || v == "true");
+    let fit = image_fit(raw_attr(raw, "scaleBehavior").as_deref())?;
     Some(ImageBox {
         uuid: uuid.to_owned(),
         name: raw_attr(raw, "displayName").unwrap_or_default(),
@@ -307,6 +499,7 @@ fn image_box(raw: &pro6::raw::RawElement, uuid: &str) -> Option<ImageBox> {
         flip_v: flag("flippedVertically"),
         media: MediaRef { path, sha256: None },
         adjust: Adjust::default(),
+        fit,
         src: None,
     })
 }
@@ -743,6 +936,14 @@ fn export_slide(s: &Slide, ix: &Index<'_>, path: &Path) -> Result<pro6::Slide, E
             duration: t.duration,
             loop_to_beginning: t.loop_to_beginning,
         }));
+    }
+    // A background image read from the file is kept as it is unless its picture was
+    // changed or removed; then the original cue goes (a new picture is native-only).
+    if s.pro6_background
+        && let Some(b) = &base.background_image
+        && s.background_image.as_ref().map(|n| &n.media) != Some(&b.media)
+    {
+        ps.set_background_video(None);
     }
     let mut items = Vec::with_capacity(s.elements.len());
     for e in &s.elements {

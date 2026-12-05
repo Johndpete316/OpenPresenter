@@ -1,9 +1,12 @@
 //! `openpresenter` — the operator app: egui operator window + output window, both on one
 //! winit event loop; the output's GL runs on its own thread, and the show state
 //! lives in the core actor.
+// No console window on Windows: this is a GUI app (see `console`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod arrangements;
 mod canvas;
+mod console;
 mod crash;
 mod editor;
 mod error;
@@ -254,7 +257,17 @@ fn unix_secs() -> u64 {
 
 fn main() -> ExitCode {
     let started = Instant::now();
-    let args = Args::parse();
+    console::attach_parent();
+    let args = match Args::try_parse() {
+        Ok(a) => a,
+        // A bad argument (e.g. in a shortcut) must be visible without a console;
+        // --help and --version print to the launching terminal as usual.
+        Err(e) if e.use_stderr() => {
+            console::fatal(&e.to_string());
+            return ExitCode::from(2);
+        }
+        Err(e) => e.exit(),
+    };
     let paths = paths(args.data_dir.clone());
     let crash = crash::init_logging(paths.logs.clone(), args.verbose);
     crash::install_panic_hook(crash.clone());
@@ -298,7 +311,7 @@ fn main() -> ExitCode {
     }) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("Couldn't start: {e}");
+            console::fatal(&format!("Couldn't start: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -306,7 +319,7 @@ fn main() -> ExitCode {
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
-            eprintln!("Couldn't connect to the display system: {e}");
+            console::fatal(&format!("Couldn't connect to the display system: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -354,7 +367,7 @@ fn main() -> ExitCode {
     ) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("Couldn't start the slide renderer: {e}");
+            console::fatal(&format!("Couldn't start the slide renderer: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -365,7 +378,7 @@ fn main() -> ExitCode {
         match thumbs::spawn(fonts_rx, Some(paths.thumbs.clone()), proxy.clone()) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("Couldn't start the thumbnail renderer: {e}");
+                console::fatal(&format!("Couldn't start the thumbnail renderer: {e}"));
                 return ExitCode::FAILURE;
             }
         };
@@ -492,7 +505,7 @@ fn main() -> ExitCode {
         exit_code: ExitCode::SUCCESS,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("The display event loop stopped unexpectedly: {e}");
+        console::fatal(&format!("The display event loop stopped unexpectedly: {e}"));
         return ExitCode::FAILURE;
     }
     app.exit_code
@@ -1315,11 +1328,25 @@ impl ApplicationHandler<UserEvent> for App {
                     c.receive(&op.egui.egui_ctx);
                 }
                 self.ui.remote = match &self.remote {
-                    Some(r) => ui::RemoteStatus {
-                        url: Some(r.url().to_owned()),
-                        pin: r.pin(),
-                        clients: r.clients(),
-                    },
+                    Some(r) => {
+                        let join = r.join_url();
+                        // Re-encode the QR code only when its link changes (a new PIN).
+                        let qr = match &self.ui.remote {
+                            ui::RemoteStatus {
+                                join_url: Some(j),
+                                qr: Some(q),
+                                ..
+                            } if *j == join => Some(q.clone()),
+                            _ => ui::Qr::new(&join).map(Arc::new),
+                        };
+                        ui::RemoteStatus {
+                            url: Some(r.url().to_owned()),
+                            pin: r.pin(),
+                            clients: r.clients(),
+                            join_url: Some(join),
+                            qr,
+                        }
+                    }
                     None => ui::RemoteStatus::default(),
                 };
                 let (show, settings, ui_state, thumbs) =

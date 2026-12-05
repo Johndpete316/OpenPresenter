@@ -93,6 +93,50 @@ pub struct RemoteStatus {
     pub url: Option<String>,
     pub pin: String,
     pub clients: usize,
+    /// Link that logs a phone straight in (shown as a QR code).
+    pub join_url: Option<String>,
+    pub qr: Option<Arc<Qr>>,
+}
+
+/// A QR code's modules, row by row (`true` = dark).
+pub struct Qr {
+    pub width: usize,
+    pub dark: Vec<bool>,
+}
+
+impl Qr {
+    pub fn new(text: &str) -> Option<Qr> {
+        let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+            .ok()?;
+        Some(Qr {
+            width: code.width(),
+            dark: code
+                .to_colors()
+                .into_iter()
+                .map(|c| c == qrcode::Color::Dark)
+                .collect(),
+        })
+    }
+}
+
+/// Draw a QR code `size` points square, with the white quiet zone scanners need.
+fn draw_qr(ui: &mut egui::Ui, qr: &Qr, size: f32) {
+    const QUIET: usize = 4;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, Color32::WHITE);
+    let n = qr.width + 2 * QUIET;
+    let m = size / n as f32;
+    for (i, _) in qr.dark.iter().enumerate().filter(|(_, d)| **d) {
+        let (x, y) = (i % qr.width + QUIET, i / qr.width + QUIET);
+        let min = rect.min + Vec2::new(x as f32 * m, y as f32 * m);
+        // A hair of overlap so no seams show between modules.
+        p.rect_filled(
+            egui::Rect::from_min_size(min, Vec2::splat(m + 0.5)),
+            0.0,
+            Color32::BLACK,
+        );
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -804,7 +848,12 @@ fn remote_button(
             }
             match &st.remote.url {
                 Some(url) => {
-                    ui.label("On a phone on the same network, open:");
+                    if let Some(qr) = &st.remote.qr {
+                        ui.label("Scan with a phone's camera to connect (same network):");
+                        ui.vertical_centered(|ui| draw_qr(ui, qr, 200.0));
+                        ui.add_space(4.0);
+                    }
+                    ui.label("Or open this and enter the PIN:");
                     ui.label(RichText::new(url).monospace().strong());
                     ui.horizontal(|ui| {
                         ui.label("PIN");
@@ -820,7 +869,7 @@ fn remote_button(
                     );
                     if ui
                         .button("New PIN")
-                        .on_hover_text("Logs out every phone")
+                        .on_hover_text("Logs out every phone and replaces the QR code")
                         .clicked()
                     {
                         actions.push(UiAction::NewPin);

@@ -52,6 +52,11 @@ serde_json = "1.0.154"
 # Library → Delete moves presentations to the Recycle Bin / Trash.
 trash = "5.4.0"
 keyring = { version = "3.6.3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
+qrcode = { version = "0.15.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Reattach to the launching terminal (the app has no console of its own).
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 # Not inheriting workspace lints: GL calls are inherently `unsafe`, so this crate
 # uses `deny` (allowed only inside the GL module) instead of the workspace `forbid`.

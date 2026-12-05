@@ -945,8 +945,10 @@ fn start_loop_waits_for_loading_and_stops_at_end_without_loop_back() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Opened from the library (not in a playlist): Next past the end and Prev before
+/// the start just stay put, with no notice.
 #[test]
-fn stepping_past_a_presentation_outside_the_playlist_says_why() {
+fn stepping_past_a_presentation_outside_the_playlist_stays_put_quietly() {
     let render = fixture("render_1024x768.pro6");
     let (core, rx) = start(CoreConfig::default());
     core.send(Command::Open(render.clone()));
@@ -957,22 +959,30 @@ fn stepping_past_a_presentation_outside_the_playlist_says_why() {
     });
     wait(&rx, "end", |s| pos(s) == Some(3));
     core.send(Command::Next);
-    let s = wait(&rx, "hint", |s| {
-        s.notices
-            .iter()
-            .any(|n| n.text.contains("isn't in the playlist"))
-    });
-    assert_eq!(pos(&s), Some(3));
-    // Only once per presentation.
     core.send(Command::Next);
-    core.send(Command::ClearText); // marker
-    let s = wait(&rx, "marker", |s| !s.text_visible);
-    let hints = s
-        .notices
-        .iter()
-        .filter(|n| n.text.contains("isn't in the playlist"))
-        .count();
-    assert_eq!(hints, 1);
+    core.send(Command::ClearText); // marker: both Nexts have been handled
+    let s = wait(&rx, "marker after Next", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(3),
+        "Next past the end stays on the last slide"
+    );
+    core.send(Command::GoTo {
+        presentation: render.clone(),
+        position: 0,
+    });
+    wait(&rx, "start", |s| pos(s) == Some(0) && s.text_visible);
+    core.send(Command::Prev);
+    core.send(Command::ClearText); // marker: Prev has been handled
+    let s = wait(&rx, "marker after Prev", |s| !s.text_visible);
+    assert_eq!(s.live.as_ref().map(|l| &l.path), Some(&render));
+    assert_eq!(
+        pos(&s),
+        Some(0),
+        "Prev before the start stays on the first slide"
+    );
+    assert!(s.notices.is_empty(), "unexpected notices: {:?}", s.notices);
 }
 
 /// John's report: after Clear during the Welcome loop, the cleared slide kept coming back.
@@ -1249,6 +1259,12 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     );
     assert!(s.media_paused, "waits for Play");
     assert!(s.background_cue.is_some());
+    let missions = std::path::PathBuf::from(MISSIONS);
+    assert_eq!(
+        s.background_next.as_deref(),
+        Some(missions.as_path()),
+        "the next slide's video is pre-loaded"
+    );
     core.send(Command::MediaPlay);
     let s = wait(&rx, "playing", |s| !s.media_paused);
     let restarts = s.media_restart;
@@ -1259,11 +1275,11 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     // Its end: the next slide, whose own video takes over.
     core.send(Command::MediaEnded(intro.clone()));
     let s = wait(&rx, "next slide", |s| pos(s) == Some(1));
-    let missions = std::path::PathBuf::from(MISSIONS);
     assert_eq!(s.background_media.as_deref(), Some(missions.as_path()));
     assert!(!s.media_paused, "starts when the slide is shown");
+    assert!(s.background_next.is_none(), "slide 3 has no video");
     // Its end: the video goes away; the slide stays.
-    core.send(Command::MediaEnded(missions));
+    core.send(Command::MediaEnded(missions.clone()));
     let s = wait(&rx, "video gone", |s| s.background_media.is_none());
     assert_eq!(pos(&s), Some(1));
     assert!(s.background_cue.is_none());
@@ -1278,11 +1294,31 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     assert!(s.background_media.is_none(), "moving on ends the video");
     // A background from the Video/Image panel stays through slide changes.
     let panel = std::path::PathBuf::from("/videos/motion.mp4");
+    let panel_next = std::path::PathBuf::from("/videos/waves.mp4");
+    core.send(Command::SetBackground {
+        media: Some(panel.clone()),
+        next: Some(panel_next.clone()),
+    });
+    let s = wait(&rx, "panel background", |s| s.background_media.is_some());
+    assert_eq!(
+        s.background_next.as_deref(),
+        Some(panel_next.as_path()),
+        "no slide video ahead: the panel's pre-load stands"
+    );
+    // Going back to slide 1: its next (slide 2) has a video, which takes the standby.
+    core.send(Command::GoTo {
+        presentation: path.clone(),
+        position: 0,
+    });
+    let s = wait(&rx, "slide 1 again", |s| pos(s) == Some(0));
+    assert_eq!(s.background_next.as_deref(), Some(missions.as_path()));
     core.send(Command::SetBackground {
         media: Some(panel.clone()),
         next: None,
     });
-    wait(&rx, "panel background", |s| s.background_media.is_some());
+    wait(&rx, "panel background again", |s| {
+        s.background_media.as_deref() == Some(panel.as_path())
+    });
     core.send(Command::GoTo {
         presentation: path.clone(),
         position: 2,
@@ -1291,6 +1327,29 @@ fn slide_videos_play_pause_and_follow_their_end_setting() {
     core.send(Command::MediaPause);
     let s = wait(&rx, "slide shown again", |s| s.media_paused);
     assert_eq!(s.background_media.as_deref(), Some(panel.as_path()));
+    // A video given to the next slide and saved while this one is live is pre-loaded
+    // (Next will show the saved version).
+    let live = s.live.as_ref().unwrap();
+    let fourth = live.order[opcore::next_enabled(&live.order, live.position).unwrap()];
+    let mut v = doc::SlideVideo::new(doc::MediaRef {
+        path: "later.mp4".into(),
+        sha256: None,
+    });
+    v.end = doc::VideoEnd::Stop;
+    core.send(Command::Edit {
+        presentation: path.clone(),
+        edit: doc::Edit::SetSlideVideo {
+            group: fourth.group,
+            slide: fourth.slide,
+            video: Some(v),
+        },
+        accept_native: false,
+    });
+    core.send(Command::Save(path.clone()));
+    let later = dir.join("later.mp4");
+    wait(&rx, "saved video pre-loaded", |s| {
+        s.background_next.as_deref() == Some(later.as_path())
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

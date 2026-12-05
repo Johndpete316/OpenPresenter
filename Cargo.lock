@@ -140,7 +140,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "clap",
  "crossbeam-channel",
@@ -158,6 +158,7 @@ dependencies = [
  "media",
  "opcore",
  "pro6",
+ "qrcode",
  "raw-window-handle",
  "render",
  "rfd",
@@ -170,6 +171,7 @@ dependencies = [
  "trash",
  "ureq",
  "web",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -1024,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "doc"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "pretty_assertions",
  "pro6",
@@ -2270,7 +2272,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "media"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "libloading 0.9.1",
  "serde",
@@ -2832,7 +2834,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opcore"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "crossbeam-channel",
  "doc",
@@ -3072,7 +3074,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "pp6tool"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3108,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "pro6"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -3149,6 +3151,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"
@@ -3344,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cosmic-text",
  "doc",
@@ -3354,6 +3362,7 @@ dependencies = [
  "pro6",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "tiny-skia",
  "tracing",
 ]
 
@@ -4809,7 +4818,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "axum",
  "crossbeam-channel",

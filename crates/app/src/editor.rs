@@ -3297,6 +3297,7 @@ mod tests {
                     sha256: None,
                 },
                 adjust: doc::Adjust::default(),
+                fit: None,
                 src: None,
             })));
         h.doc = Arc::new(d);
@@ -3364,6 +3365,7 @@ mod tests {
                     sha256: None,
                 },
                 adjust: doc::Adjust::default(),
+                fit: None,
                 src: None,
             })));
         h.doc = Arc::new(d);

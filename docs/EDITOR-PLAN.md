@@ -395,7 +395,7 @@ Filled in from real files and testing in PP6. Starting state:
 
 ## Unknowns to Verify
 - [ ] Every `Unverified` row in the Compatibility Matrix
-- [ ] PP6 element type for images (foreground) and how slide backgrounds are stored. **Foreground: `RVImageElement`** (real files; `source` is a URL-encoded absolute path, `scaleBehavior` / `scaleSize` / `imageOffset` meanings unknown, only the defaults are imported). Backgrounds: real files use a full-canvas `RVImageElement`; no slide media cue seen yet. Writing a new `RVImageElement` and flips (`flippedHorizontally="1"`?) still need a PP6 check.
+- [ ] PP6 element type for images (foreground) and how slide backgrounds are stored. **Foreground: `RVImageElement`** (real files; `source` is a URL-encoded absolute path, `scaleBehavior` / `scaleSize` / `imageOffset` meanings unknown; imported: `scaleBehavior` 0 (stretch to the box) and 3 (read as Fill, from how the public PP6 sample's cloud band looks; assumed), any `scaleSize` (ignored), offset `{0, 0}` only). Backgrounds: real church files use a full-canvas `RVImageElement`; the public PP6 sample has a slide `backgroundMediaCue` image, now read as the slide's background image. Writing a new `RVImageElement` and flips (`flippedHorizontally="1"`?) still need a PP6 check.
 - [ ] Whether shadow and outline are per element or per run in `.pro6`.
   - Real hymn files use **per-run RTF outlines** (`\outl \strokewidth \strokec`, PLAN.md "Found in real files"). These aren't read or drawn yet.
   - The editor's outline is per box, using the element's stroke.

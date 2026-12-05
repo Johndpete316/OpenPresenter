@@ -10,6 +10,7 @@ mod error;
 mod fonts;
 mod frame;
 mod picture;
+mod shape;
 mod slide;
 mod text;
 

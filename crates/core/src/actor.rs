@@ -174,8 +174,6 @@ struct Core {
     loading: Vec<PathBuf>,
     doc_lru: VecDeque<PathBuf>,
     pending_goto: Option<PendingGoTo>,
-    /// Presentation the "not in the playlist" hint was last shown for.
-    edge_hint_for: Option<PathBuf>,
     playlists_dir: Option<PathBuf>,
     /// Start Loop was asked for while this presentation was still loading.
     pending_loop: Option<PathBuf>,
@@ -186,6 +184,9 @@ struct Core {
     histories: std::collections::HashMap<PathBuf, doc::History>,
     /// Themes to apply once these presentations have loaded.
     pending_theme: std::collections::HashMap<PathBuf, Vec<PendingTheme>>,
+    /// What the Video/Image panel asked to pre-load (`Command::SetBackground`). The next
+    /// slide's own video takes the standby player first (see `refresh_media_next`).
+    panel_next: Option<PathBuf>,
 }
 
 struct PendingTheme {
@@ -206,12 +207,12 @@ impl Core {
             loading: Vec::new(),
             doc_lru: VecDeque::new(),
             pending_goto: None,
-            edge_hint_for: None,
             playlists_dir: config.playlists_dir.clone(),
             pending_loop: None,
             loop_suppressed: None,
             histories: std::collections::HashMap::new(),
             pending_theme: std::collections::HashMap::new(),
+            panel_next: None,
         };
         if let Some(dir) = &config.playlists_dir {
             let (playlists, errors) = crate::playlist::load_dir(dir);
@@ -291,6 +292,7 @@ impl Core {
     }
 
     fn publish(&mut self) {
+        self.refresh_media_next();
         self.s.seq += 1;
         let snap = Arc::new(self.s.clone());
         self.subscribers.retain(|(tx, notify)| {
@@ -484,7 +486,7 @@ impl Core {
                     self.s.background_visible = true;
                 }
                 self.s.background_media = media;
-                self.s.background_next = next;
+                self.panel_next = next;
                 self.s.background_cue = None;
                 self.s.media_paused = false;
             }
@@ -906,12 +908,18 @@ impl Core {
     /// version, keeping the live slide (by UUID). Called on slide changes, so a save
     /// never changes what's on screen by itself.
     fn follow_saved(&mut self) {
-        let Some(live) = &self.s.live else { return };
-        let Some(d) = self.s.docs.get(&live.path).cloned() else {
-            return;
-        };
+        if let Some(l) = self.followed_live() {
+            self.s.live = Some(l);
+        }
+    }
+
+    /// The live state on the saved version of the live presentation, if it was saved
+    /// since it went live (see `follow_saved`).
+    fn followed_live(&self) -> Option<Live> {
+        let live = self.s.live.as_ref()?;
+        let d = self.s.docs.get(&live.path).cloned()?;
         if Arc::ptr_eq(&d, &live.doc) {
-            return;
+            return None;
         }
         let path = live.path.clone();
         let uuid = live
@@ -931,7 +939,7 @@ impl Core {
             };
             find_nearest(&order, probe, live.position.unwrap_or(0))
         });
-        self.s.live = Some(match found {
+        Some(match found {
             Some(pos) => Live {
                 path,
                 doc: d,
@@ -950,7 +958,7 @@ impl Core {
                 order: Arc::new(order),
                 position: None,
             },
-        });
+        })
     }
 
     fn start_loop(&mut self, at: Instant) {
@@ -1120,9 +1128,34 @@ impl Core {
         }
     }
 
+    /// The video Next would bring up, so the output can pre-load it (paused, in the
+    /// standby player) and the slide's video starts on time. Otherwise whatever the
+    /// Video/Image panel asked to pre-load. Runs before every publish, so it follows
+    /// every slide change, cue, arrangement change and load.
+    fn refresh_media_next(&mut self) {
+        // Next follows a save first (`step` → `follow_saved`): predict on that version.
+        let next = match self.followed_live() {
+            Some(l) => {
+                let mut s = self.s.clone();
+                s.live = Some(l);
+                s.next_slide()
+            }
+            None => self.s.next_slide(),
+        };
+        let upcoming = next.and_then(|(path, doc, _, flat)| {
+            let v = doc.slides().nth(flat)?.video.as_ref()?;
+            Some(v.media.resolve(&path))
+        });
+        let next = upcoming.or_else(|| self.panel_next.clone());
+        if self.s.background_next != next {
+            tracing::debug!(next = ?next, "background pre-load");
+            self.s.background_next = next;
+        }
+    }
+
     fn clear_media(&mut self) {
         self.s.background_media = None;
-        self.s.background_next = None;
+        self.panel_next = None;
         self.s.background_cue = None;
         self.s.media_paused = false;
     }
@@ -1145,7 +1178,7 @@ impl Core {
         let file = v.media.resolve(path);
         tracing::info!(file = %file.display(), start = ?v.start, end = ?v.end, "slide video");
         self.s.background_media = Some(file);
-        self.s.background_next = None;
+        self.panel_next = None;
         self.s.background_cue = Some(crate::state::MediaCue {
             slide: slide.uuid.clone(),
             video: v.clone(),
@@ -1305,25 +1338,8 @@ impl Core {
         let index = match (current.map(|r| r.item), forward) {
             (None, _) => {
                 tracing::debug!(
-                    "live presentation isn't in the playlist; no next/previous item to step to"
+                    "live presentation isn't in the playlist; staying on the current slide"
                 );
-                // Say so once per presentation: silently doing nothing looks like a bug.
-                if self.edge_hint_for.as_ref() != Some(&live.path) {
-                    let path = live.path.clone();
-                    let name = path.file_stem().map_or_else(
-                        || path.display().to_string(),
-                        |n| n.to_string_lossy().into(),
-                    );
-                    self.edge_hint_for = Some(path);
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!(
-                            "{} '{name}'. It isn't in the playlist, so there's no {} presentation to go to. Drag it into the playlist (or double-click it in the library).",
-                            if forward { "End of" } else { "Start of" },
-                            if forward { "next" } else { "previous" },
-                        ),
-                    );
-                }
                 return;
             }
             (Some(i), true) => i + 1,

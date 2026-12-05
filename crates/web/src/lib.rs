@@ -3,6 +3,11 @@
 //! cookie); the page shows the current and next slide (rendered images) and sends
 //! the same `Command`s as the clicker. On a wide screen it also shows the playlists
 //! and a slide grid. State changes are pushed over a WebSocket.
+//!
+//! Phones sleep and background tabs get frozen, which leaves the WebSocket half-open
+//! with neither side told. So the server pings every [`HEARTBEAT`] and also sends a
+//! small `{"hb":true}` text the page can see; the page reconnects when those stop or
+//! when it becomes visible again, and the server drops a socket that stops answering.
 
 mod auth;
 mod images;
@@ -13,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -34,6 +39,19 @@ pub use state::{
 };
 
 const COOKIE: &str = "openpresenter_session";
+/// How long the login cookie lasts on the phone. Persistent (not a browser-session
+/// cookie) so a phone browser that throws away the tab while asleep doesn't ask for
+/// the PIN again mid-service; the server still checks it, and a new PIN or a restart
+/// of the program ends it regardless.
+const COOKIE_MAX_AGE_S: u64 = 12 * 60 * 60;
+/// How often the server pings each phone and sends it a heartbeat message.
+pub const HEARTBEAT: Duration = Duration::from_secs(10);
+/// A phone that hasn't answered for this long is gone (asleep, out of Wi-Fi).
+const DEAD_AFTER: Duration = Duration::from_secs(35);
+/// A send that takes longer than this means the connection is dead.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// The heartbeat text; the page only uses it to know the connection is alive.
+pub const HEARTBEAT_JSON: &str = r#"{"hb":true}"#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebError {
@@ -240,7 +258,19 @@ impl WebRemote {
             .unwrap_or_default()
     }
 
-    /// New PIN; connected phones must log in again.
+    /// Link for the QR code: opens the remote already logged in. Carries a long
+    /// random token (not the PIN) that a new PIN replaces.
+    pub fn join_url(&self) -> String {
+        let token = self
+            .shared
+            .auth
+            .lock()
+            .map(|a| a.join_token().to_owned())
+            .unwrap_or_default();
+        format!("{}/join?t={token}", self.url)
+    }
+
+    /// New PIN (and QR code); connected phones must log in again.
     pub fn regenerate_pin(&self) {
         if let Ok(mut a) = self.shared.auth.lock() {
             a.regenerate();
@@ -269,6 +299,7 @@ fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/login", post(login))
+        .route("/join", get(join))
         .route("/logout", post(logout))
         .route("/api/state", get(api_state))
         .route("/api/show", get(api_show))
@@ -324,19 +355,73 @@ async fn login(
         Ok(mut a) => a.login(peer.ip(), &form.pin, Instant::now()),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    login_response(result, peer, "Wrong PIN.")
+}
+
+#[derive(Deserialize)]
+struct JoinQuery {
+    #[serde(default)]
+    t: String,
+}
+
+/// The QR code's link. On success the page moves on to `/`, which takes the token
+/// out of the address bar (and so out of the phone's history and anything shared).
+async fn join(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<JoinQuery>,
+) -> Response {
+    if authed(&shared, &headers) {
+        return no_store(Redirect::to("/").into_response());
+    }
+    let result = match shared.auth.lock() {
+        Ok(mut a) => a.join(peer.ip(), &q.t, Instant::now()),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let mut r = login_response(
+        result,
+        peer,
+        "This QR code is out of date (the PIN was changed). Enter the PIN instead.",
+    );
+    // The camera app opens the link from outside the site, so a plain redirect to `/`
+    // would still count as cross-site and the browser wouldn't send the new
+    // `SameSite=Strict` cookie with it (the PIN page again). A page that moves on by
+    // itself makes that request same-site. `replace` keeps /join out of history.
+    if r.status() == StatusCode::SEE_OTHER {
+        let headers = std::mem::take(r.headers_mut());
+        r = Html(page::JOINED).into_response();
+        for name in [header::SET_COOKIE, header::REFERRER_POLICY] {
+            if let Some(v) = headers.get(&name) {
+                r.headers_mut().insert(name, v.clone());
+            }
+        }
+        r = no_store(r);
+    }
+    r
+}
+
+fn login_response(result: LoginResult, peer: SocketAddr, wrong: &str) -> Response {
     match result {
         LoginResult::Ok(token) => {
             tracing::info!(peer = %peer.ip(), "phone remote: login");
             let mut r = Redirect::to("/").into_response();
-            let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+            let cookie = format!(
+                "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE_S}"
+            );
             if let Ok(v) = HeaderValue::from_str(&cookie) {
                 r.headers_mut().insert(header::SET_COOKIE, v);
             }
+            // Don't pass the QR token on to anything the page loads.
+            r.headers_mut().insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
             no_store(r)
         }
         LoginResult::WrongPin { attempts_left } => {
-            tracing::warn!(peer = %peer.ip(), attempts_left, "phone remote: wrong PIN");
-            let msg = format!("Wrong PIN. {attempts_left} attempt(s) left before a short lockout.");
+            tracing::warn!(peer = %peer.ip(), attempts_left, "phone remote: wrong PIN or QR code");
+            let msg = format!("{wrong} {attempts_left} attempt(s) left before a short lockout.");
             no_store((StatusCode::UNAUTHORIZED, Html(page::login(Some(&msg)))).into_response())
         }
         LoginResult::LockedOut { retry_after } => {
@@ -601,6 +686,18 @@ async fn ws(
     })
 }
 
+/// Send, giving up on a connection that can't take it (a full buffer to a phone
+/// that went away).
+async fn send<S>(tx: &mut S, msg: Message) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(SEND_TIMEOUT, tx.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn push(socket: WebSocket, shared: Arc<Shared>) {
     shared.clients.fetch_add(1, Ordering::Relaxed);
     let (mut tx, mut rx) = socket.split();
@@ -608,14 +705,12 @@ async fn push(socket: WebSocket, shared: Arc<Shared>) {
     let mut show = shared.show.clone();
     let initial = state.borrow_and_update().clone();
     let initial_show = show.borrow_and_update().clone();
-    if tx
-        .send(Message::Text((*initial).clone().into()))
-        .await
-        .is_ok()
-        && tx
-            .send(Message::Text((*initial_show).clone().into()))
-            .await
-            .is_ok()
+    let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Anything from the phone (pongs included) proves it's still there.
+    let mut last_seen = Instant::now();
+    if send(&mut tx, Message::Text((*initial).clone().into())).await
+        && send(&mut tx, Message::Text((*initial_show).clone().into())).await
     {
         loop {
             tokio::select! {
@@ -624,7 +719,7 @@ async fn push(socket: WebSocket, shared: Arc<Shared>) {
                         break;
                     }
                     let json = show.borrow_and_update().clone();
-                    if tx.send(Message::Text((*json).clone().into())).await.is_err() {
+                    if !send(&mut tx, Message::Text((*json).clone().into())).await {
                         break;
                     }
                 }
@@ -633,13 +728,24 @@ async fn push(socket: WebSocket, shared: Arc<Shared>) {
                         break;
                     }
                     let json = state.borrow_and_update().clone();
-                    if tx.send(Message::Text((*json).clone().into())).await.is_err() {
+                    if !send(&mut tx, Message::Text((*json).clone().into())).await {
+                        break;
+                    }
+                }
+                _ = beat.tick() => {
+                    if last_seen.elapsed() > DEAD_AFTER {
+                        tracing::info!("phone remote: a phone stopped answering; dropping it");
+                        break;
+                    }
+                    if !send(&mut tx, Message::Ping(Default::default())).await
+                        || !send(&mut tx, Message::Text(HEARTBEAT_JSON.into())).await
+                    {
                         break;
                     }
                 }
                 msg = rx.next() => match msg {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    _ => {}
+                    Some(Ok(_)) => last_seen = Instant::now(),
                 }
             }
         }

@@ -73,7 +73,7 @@ fn unusual_pro6_images_stay_raw() {
     let xml = std::fs::read_to_string(&path).unwrap();
     let marker = r#"<array rvXMLIvarName="displayElements">"#;
     let at = xml.find(marker).unwrap() + marker.len();
-    let odd = IMAGE_XML.replace(r#"scaleBehavior="0""#, r#"scaleBehavior="3""#);
+    let odd = IMAGE_XML.replace(r#"scaleBehavior="0""#, r#"scaleBehavior="2""#);
     let xml = format!("{}\n{odd}{}", &xml[..at], &xml[at..]);
     let d = doc::from_pro6(pro6::parse_str(&xml, &path).unwrap());
     assert!(
@@ -144,6 +144,7 @@ fn inserting_images_needs_native_and_export_leaves_them_out() {
             sha256: Some("ab".repeat(32)),
         },
         adjust: Adjust::default(),
+        fit: None,
         src: None,
     };
     let add = Edit::AddElement {
@@ -343,4 +344,16 @@ fn layer_edits_reorder_lock_hide_and_rename() {
     // A .pro6 export leaves hidden elements out (they aren't drawn either).
     let (out, _) = doc::export_pro6(&n, ExportChoice::DropUnsupported).unwrap();
     assert_eq!(doc::from_pro6(out).groups[0].slides[0].images().count(), 0);
+}
+
+#[test]
+fn stray_percent_before_non_ascii_in_an_image_path_does_not_panic() {
+    let path = fixture("render_1024x768.pro6");
+    let xml = std::fs::read_to_string(&path).unwrap();
+    let marker = r#"<array rvXMLIvarName="displayElements">"#;
+    let at = xml.find(marker).unwrap() + marker.len();
+    let odd = IMAGE_XML.replace("Logo%20Card.png", "100%\u{e9}t\u{e9}%20Card.png");
+    let xml = format!("{}\n{odd}{}", &xml[..at], &xml[at..]);
+    let d = doc::from_pro6(pro6::parse_str(&xml, &path).unwrap());
+    assert!(image(&d).media.path.ends_with("100%\u{e9}t\u{e9} Card.png"));
 }

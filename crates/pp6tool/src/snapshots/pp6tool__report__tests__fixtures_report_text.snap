@@ -3,7 +3,7 @@ source: crates/pp6tool/src/report.rs
 expression: "render_text(&r, \"fixtures\")"
 ---
 pp6tool report: fixtures
-11 file(s): 5 OK, 6 failed
+12 file(s): 6 OK, 6 failed
 
 FILES
   OK    announcements_synthetic.pro6  1024x768  1 group(s), 4 slide(s), 1 disabled
@@ -26,13 +26,14 @@ FILES
         'wrong_root.pro6' couldn't be opened: it isn't a ProPresenter 6 presentation. The file was skipped; other files are unaffected.
         detail: root element is <RVPlaylistDocument>, expected <RVPresentationDocument> (at RVPlaylistDocument)
   OK    render_1024x768.pro6  1024x768  1 group(s), 4 slide(s), 0 disabled
+  OK    shapes_1920x1080.pro6  1920x1080  1 group(s), 2 slide(s), 0 disabled, 4 warning(s)
   OK    song_1024x768.pro6  1024x768  3 group(s), 5 slide(s), 1 disabled
   OK    two_fonts_1920x1080.pro6  1920x1080  2 group(s), 2 slide(s), 0 disabled
   OK    unknowns.pro6  1024x768  1 group(s), 1 slide(s), 0 disabled, 3 warning(s)
 
 CANVAS SIZES (files)
   1024x768  4
-  1920x1080  1
+  1920x1080  2
 
 FONTS (files / runs) — every one must be installed on the show PC
   Arial  3 / 15
@@ -47,54 +48,134 @@ GROUP NAMES (count; colours)
   Chorus  1; [1 0.2 0.2 1]
   Ref  1; [0.6 0.3 0.9 1]
   Render  1; [0.5 0.5 0.5 1]
+  Shapes  1; [0 0 1 1]
   Verse 1  1; [0.2 0.4 1 1]
   Verse 2  1; [0.2 0.8 0.3 1]
 
 ELEMENTS AND ATTRIBUTES (count; * = not in spec; includes files that failed after XML parsing)
-  <NSColor>  11
-      @rvXMLDictionaryKey  11
-  <NSNumber>  11
-      @rvXMLDictionaryKey  11
+  <NSColor>  16
+      @rvXMLDictionaryKey  16
+  <NSNumber>  16
+      @hint  5
+      @rvXMLDictionaryKey  16
   <NSString>  45
       @rvXMLIvarName  38
-  <RVDisplaySlide>  20
-      @UUID  20
-      @backgroundColor  16
-      @chordChartPath  16
-      @drawingBackgroundColor  16
-      @enabled  20
-      @highlightColor  16
-      @hotKey  16
-      @label  16
-      @notes  16
+  <RVBezierPathElement>  2  *
+      @UUID  2  *
+      @bezelRadius  2  *
+      @displayDelay  2  *
+      @displayName  2  *
+      @drawingFill  2  *
+      @drawingShadow  2  *
+      @drawingStroke  2  *
+      @feather  2  *
+      @fillColor  2  *
+      @fromTemplate  2  *
+      @isCircle  2  *
+      @isRectangle  2  *
+      @locked  2  *
+      @opacity  2  *
+      @persistent  2  *
+      @rotation  2  *
+      @shouldClose  2  *
+      @source  2  *
+      @typeID  2  *
+  <RVDisplaySlide>  22
+      @UUID  22
+      @backgroundColor  18
+      @chordChartPath  18
+      @drawingBackgroundColor  18
+      @enabled  22
+      @highlightColor  18
+      @hotKey  18
+      @label  18
+      @notes  18
+  <RVImageElement>  2
+      @UUID  2
+      @bezelRadius  2
+      @displayDelay  2
+      @displayName  2
+      @drawingFill  2
+      @drawingShadow  2
+      @drawingStroke  2
+      @fillColor  2
+      @flippedHorizontally  2
+      @flippedVertically  2
+      @format  2
+      @fromTemplate  2
+      @imageOffset  2
+      @locked  2
+      @manufactureName  2
+      @manufactureURL  2
+      @opacity  1
+      @persistent  2
+      @rotation  2
+      @rvXMLIvarName  1  *
+      @scaleBehavior  2
+      @scaleSize  2
+      @source  2
+      @typeID  2
+  <RVMediaCue>  1  *
+      @UUID  1  *
+      @actionType  1  *
+      @alignment  1  *
+      @behavior  1  *
+      @dateAdded  1  *
+      @delayTime  1  *
+      @displayName  1  *
+      @enabled  1  *
+      @nextCueUUID  1  *
+      @rvXMLIvarName  1  *
+      @tags  1  *
+      @timeStamp  1  *
   <RVPlaylistDocument>  1  *
       @versionNumber  1  *
-  <RVPresentationDocument>  9
-      @CCLIDisplay  5
+  <RVPoint>  3  *
+      @behindControlPoint  3  *
+      @frontControlPoint  3  *
+      @point  3  *
+  <RVPresentationDocument>  10
+      @CCLIDisplay  6
       @CCLISongTitle  5
-      @backgroundColor  5
-      @buildNumber  5
-      @category  5
-      @chordChartPath  5
-      @docType  5
-      @drawingBackgroundColor  5
+      @backgroundColor  6
+      @buildNumber  6
+      @category  6
+      @chordChartPath  6
+      @docType  6
+      @drawingBackgroundColor  6
       @futureRootAttr  1  *
-      @height  8
-      @lastDateUsed  5
-      @notes  5
-      @os  5
-      @resourcesDirectory  5
-      @selectedArrangementID  5
-      @usedCount  5
-      @versionNumber  9
-      @width  8
-  <RVRect3D>  20
-      @rvXMLIvarName  20
-  <RVSlideGrouping>  12
-      @color  12
+      @height  9
+      @lastDateUsed  6
+      @notes  6
+      @os  6
+      @resourcesDirectory  6
+      @selectedArrangementID  6
+      @usedCount  6
+      @versionNumber  10
+      @width  9
+  <RVRect3D>  25
+      @rvXMLIvarName  25
+  <RVShapeElement>  1  *
+      @UUID  1  *
+      @bezelRadius  1  *
+      @displayDelay  1  *
+      @displayName  1  *
+      @drawingFill  1  *
+      @drawingShadow  1  *
+      @drawingStroke  1  *
+      @fillColor  1  *
+      @fromTemplate  1  *
+      @locked  1  *
+      @opacity  1  *
+      @persistent  1  *
+      @rotation  1  *
+      @source  1  *
+      @typeID  1  *
+  <RVSlideGrouping>  13
+      @color  13
       @futureGroupAttr  1  *
-      @name  12
-      @uuid  12
+      @name  13
+      @uuid  13
   <RVSlideTimerCue>  4
       @UUID  4
       @actionType  4
@@ -128,12 +209,12 @@ ELEMENTS AND ATTRIBUTES (count; * = not in spec; includes files that failed afte
       @source  16
       @typeID  16
       @verticalAlignment  16
-  <RVTimeline>  5
-      @duration  5
-      @loop  5
-      @rvXMLIvarName  5
-      @selectedMediaTrackIndex  5
-      @timeOffset  5
+  <RVTimeline>  6
+      @duration  6
+      @loop  6
+      @rvXMLIvarName  6
+      @selectedMediaTrackIndex  6
+      @timeOffset  6
   <SyntheticArrangement>  1  *
       @color  1  *
       @name  1  *
@@ -154,12 +235,12 @@ ELEMENTS AND ATTRIBUTES (count; * = not in spec; includes files that failed afte
   <SyntheticTimeCue>  1  *
       @slideUUID  1  *
       @timeStamp  1  *
-  <array>  76
-      @rvXMLIvarName  76
-  <dictionary>  11
-      @rvXMLIvarName  11
-  <shadow>  11
-      @rvXMLIvarName  11
+  <array>  87
+      @rvXMLIvarName  87
+  <dictionary>  16
+      @rvXMLIvarName  16
+  <shadow>  16
+      @rvXMLIvarName  16
 
 UNHANDLED RTF CONTROL WORDS (count)
   \cocoartf  2
@@ -167,13 +248,18 @@ UNHANDLED RTF CONTROL WORDS (count)
   \pardirnatural  1
   \tx  1
 
-FILES WITH MEDIA / CUES (not supported until M8)
-  announcements_synthetic.pro6  slide cues 4, timeCues 0, mediaTracks 0
-  unknowns.pro6  slide cues 1, timeCues 1, mediaTracks 1
+FILES WITH MEDIA / CUES
+  announcements_synthetic.pro6  slide cues 4, timeCues 0, mediaTracks 0, slide backgrounds 0
+  shapes_1920x1080.pro6  slide cues 0, timeCues 0, mediaTracks 0, slide backgrounds 1
+  unknowns.pro6  slide cues 1, timeCues 1, mediaTracks 1, slide backgrounds 0
 
 DISABLED SLIDES: 2
 
 WARNINGS
+  shapes_1920x1080.pro6: RVPresentationDocument/array[groups]/RVSlideGrouping[0]/array[slides]/RVDisplaySlide[0]/array[displayElements]/RVShapeElement[0]: display element <RVShapeElement> not modelled yet, kept as raw XML
+  shapes_1920x1080.pro6: RVPresentationDocument/array[groups]/RVSlideGrouping[0]/array[slides]/RVDisplaySlide[0]/array[displayElements]/RVBezierPathElement[1]: display element <RVBezierPathElement> not modelled yet, kept as raw XML
+  shapes_1920x1080.pro6: RVPresentationDocument/array[groups]/RVSlideGrouping[0]/array[slides]/RVDisplaySlide[0]/array[displayElements]/RVBezierPathElement[2]: display element <RVBezierPathElement> not modelled yet, kept as raw XML
+  shapes_1920x1080.pro6: RVPresentationDocument/array[groups]/RVSlideGrouping[0]/array[slides]/RVDisplaySlide[1]/array[displayElements]/RVImageElement[0]: display element <RVImageElement> not modelled yet, kept as raw XML
   unknowns.pro6: RVPresentationDocument/array[groups]: unexpected <SyntheticGroupLike> in array (expected <RVSlideGrouping>), kept as raw XML
   unknowns.pro6: RVPresentationDocument/array[groups]/RVSlideGrouping[0]/array[slides]/RVDisplaySlide[0]/array[displayElements]/SyntheticImageElement[0]: display element <SyntheticImageElement> not modelled yet, kept as raw XML
   unknowns.pro6: RVPresentationDocument: unmodelled child <SyntheticRootChild> kept as raw XML
