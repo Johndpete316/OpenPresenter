@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shapes and slide background images. Element structure follows the MIT-licensed "v6 - Feature Test.pro6"
+     sample (github.com/ChrisMBarr/ProPresenter-Parser, PP6 build 6016, Windows); UUIDs, paths and values are made up. -->
+<RVPresentationDocument height="1080" width="1920" docType="0" versionNumber="600" usedCount="0" backgroundColor="0 0 0 1" drawingBackgroundColor="true" CCLIDisplay="false" lastDateUsed="" selectedArrangementID="" category="Presentation" resourcesDirectory="" notes="" chordChartPath="" os="1" buildNumber="6016">
+  <RVTimeline timeOffset="0" duration="0" selectedMediaTrackIndex="-1" loop="false" rvXMLIvarName="timeline">
+    <array rvXMLIvarName="timeCues" />
+    <array rvXMLIvarName="mediaTracks" />
+  </RVTimeline>
+  <array rvXMLIvarName="groups">
+    <RVSlideGrouping name="Shapes" color="0 0 1 1" uuid="C0000000-0006-4000-8000-000000000001">
+      <array rvXMLIvarName="slides">
+        <RVDisplaySlide backgroundColor="0 0 0 1" highlightColor="0 0 0 0" drawingBackgroundColor="false" enabled="true" hotKey="" label="Shapes" notes="" UUID="A0000000-0006-4000-8000-000000000001" chordChartPath="">
+          <array rvXMLIvarName="cues" />
+          <array rvXMLIvarName="displayElements">
+            <RVShapeElement UUID="E0000000-0006-4000-8000-000000000001" typeID="0" displayDelay="0" locked="false" persistent="0" fromTemplate="false" opacity="0.5" source="" displayName="a box" bezelRadius="0" rotation="0" drawingFill="true" drawingShadow="false" drawingStroke="true" fillColor="1 0 0 1">
+              <RVRect3D rvXMLIvarName="position">{100 100 0 400 200}</RVRect3D>
+              <shadow rvXMLIvarName="shadow">0|0 0 0 1|{4.94974746830583, -4.94974746830583}</shadow>
+              <dictionary rvXMLIvarName="stroke">
+                <NSColor rvXMLDictionaryKey="RVShapeElementStrokeColorKey">0 0 1 1</NSColor>
+                <NSNumber rvXMLDictionaryKey="RVShapeElementStrokeWidthKey" hint="double">20</NSNumber>
+              </dictionary>
+            </RVShapeElement>
+            <RVBezierPathElement UUID="E0000000-0006-4000-8000-000000000002" typeID="0" displayDelay="0" locked="false" persistent="0" fromTemplate="false" opacity="1" source="" displayName="triangle" bezelRadius="0" rotation="0" drawingFill="true" drawingShadow="true" drawingStroke="false" fillColor="1 1 1 1" shouldClose="1" isCircle="0" isRectangle="0" feather="0">
+              <RVRect3D rvXMLIvarName="position">{1000 100 0 600 400}</RVRect3D>
+              <shadow rvXMLIvarName="shadow">0|0 0 0 1|{4.94974746830583, -4.94974746830583}</shadow>
+              <dictionary rvXMLIvarName="stroke">
+                <NSColor rvXMLDictionaryKey="RVShapeElementStrokeColorKey">0 0 0 1</NSColor>
+                <NSNumber rvXMLDictionaryKey="RVShapeElementStrokeWidthKey" hint="double">1</NSNumber>
+              </dictionary>
+              <array rvXMLIvarName="points">
+                <RVPoint point="{1000, 500}" behindControlPoint="{1000, 500}" frontControlPoint="{1000, 500}" />
+                <RVPoint point="{1300, 100}" behindControlPoint="{1300, 100}" frontControlPoint="{1300, 100}" />
+                <RVPoint point="{1600, 500}" behindControlPoint="{1600, 500}" frontControlPoint="{1600, 500}" />
+              </array>
+            </RVBezierPathElement>
+            <RVBezierPathElement UUID="E0000000-0006-4000-8000-000000000003" typeID="0" displayDelay="0" locked="false" persistent="0" fromTemplate="false" opacity="1" source="" displayName="circle" bezelRadius="0" rotation="0" drawingFill="true" drawingShadow="false" drawingStroke="false" fillColor="0 1 0 1" shouldClose="1" isCircle="1" isRectangle="0" feather="0">
+              <RVRect3D rvXMLIvarName="position">{100 600 0 300 300}</RVRect3D>
+              <shadow rvXMLIvarName="shadow">0|0 0 0 1|{4.94974746830583, -4.94974746830583}</shadow>
+              <dictionary rvXMLIvarName="stroke">
+                <NSColor rvXMLDictionaryKey="RVShapeElementStrokeColorKey">0 0 0 1</NSColor>
+                <NSNumber rvXMLDictionaryKey="RVShapeElementStrokeWidthKey" hint="double">0</NSNumber>
+              </dictionary>
+              <array rvXMLIvarName="points" />
+            </RVBezierPathElement>
+          </array>
+        </RVDisplaySlide>
+        <RVDisplaySlide backgroundColor="0 0 0 1" highlightColor="0 0 0 0" drawingBackgroundColor="false" enabled="true" hotKey="" label="Background" notes="" UUID="A0000000-0006-4000-8000-000000000002" chordChartPath="">
+          <array rvXMLIvarName="cues" />
+          <RVMediaCue UUID="D0000000-0006-4000-8000-000000000001" displayName="bg.jpg" actionType="0" enabled="1" timeStamp="0" delayTime="0" tags="" nextCueUUID="00000000-0000-0000-0000-000000000000" behavior="1" alignment="4" dateAdded="" rvXMLIvarName="backgroundMediaCue">
+            <RVImageElement rvXMLIvarName="element" displayName="bg.jpg" UUID="d0000000-0006-4000-8000-000000000001" displayDelay="0" locked="0" persistent="0" typeID="0" fromTemplate="0" bezelRadius="0" drawingFill="0" drawingShadow="0" drawingStroke="0" fillColor="1 1 1 1" rotation="0" source="C%3A%5CMedia%5Cbg.jpg" flippedHorizontally="false" flippedVertically="false" scaleBehavior="3" manufactureURL="" manufactureName="" format="" scaleSize="{1.0, 1.0}" imageOffset="{0.0, 0.0}">
+              <RVRect3D rvXMLIvarName="position">{0 0 0 0 0}</RVRect3D>
+              <shadow rvXMLIvarName="shadow">0|0 0 0 0.3333333432674408|{2.82842707633972, -2.82842707633972}</shadow>
+              <dictionary rvXMLIvarName="stroke">
+                <NSColor rvXMLDictionaryKey="RVShapeElementStrokeColorKey">0 0 0 1</NSColor>
+                <NSNumber rvXMLDictionaryKey="RVShapeElementStrokeWidthKey" hint="float">1.0</NSNumber>
+              </dictionary>
+            </RVImageElement>
+          </RVMediaCue>
+          <array rvXMLIvarName="displayElements">
+            <RVImageElement displayName="Band" UUID="e0000000-0006-4000-8000-000000000004" typeID="0" displayDelay="0" locked="true" persistent="0" fromTemplate="true" opacity="1" source="C%3A%5CMedia%5Cband.jpg" bezelRadius="0" rotation="0" drawingFill="false" drawingShadow="false" drawingStroke="false" fillColor="0 0 0 0" scaleBehavior="3" flippedHorizontally="0" flippedVertically="0" scaleSize="{1, 1}" imageOffset="{0, 0}" manufactureURL="" manufactureName="" format="">
+              <RVRect3D rvXMLIvarName="position">{0 740 0 1920 260}</RVRect3D>
+              <shadow rvXMLIvarName="shadow">0|0 0 0 0.3333333432674408|{2.82842707633972, -2.82842707633972}</shadow>
+              <dictionary rvXMLIvarName="stroke">
+                <NSColor rvXMLDictionaryKey="RVShapeElementStrokeColorKey">0 0 0 1</NSColor>
+                <NSNumber rvXMLDictionaryKey="RVShapeElementStrokeWidthKey" hint="double">0</NSNumber>
+              </dictionary>
+            </RVImageElement>
+          </array>
+        </RVDisplaySlide>
+      </array>
+    </RVSlideGrouping>
+  </array>
+  <array rvXMLIvarName="arrangements" />
+</RVPresentationDocument>

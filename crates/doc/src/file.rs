@@ -169,6 +169,7 @@ pub fn from_json(bytes: &[u8], path: &Path) -> Result<Document, LoadError> {
         let mut src = Arc::unwrap_or_clone(src);
         src.path = path.to_path_buf();
         doc.pro6 = Some(Arc::new(src));
+        crate::convert::refresh_from_pro6(&mut doc);
     }
     Ok(doc)
 }
