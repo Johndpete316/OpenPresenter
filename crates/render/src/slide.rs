@@ -417,7 +417,7 @@ fn render_background_image(doc: &Document, bg: &BackgroundImage, frame: &mut Sli
         }
     };
     let (w, h) = (dw.round().max(1.0) as u32, dh.round().max(1.0) as u32);
-    let sized = match picture::sized(&doc.path, &bg.media, w, h, false, false) {
+    let sized = match picture::sized(&doc.path, &bg.media, w, h, bg.flip_h, bg.flip_v) {
         Ok(s) => s,
         Err(e) => {
             frame

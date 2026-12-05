@@ -610,6 +610,7 @@ pub fn rescale(doc: &mut Document, to: CanvasSize) {
             match el {
                 Element::Text(t) => {
                     t.frame = map(&t.frame);
+                    t.corner_radius *= s;
                     for r in t.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
                         r.size = ((r.size * s * 2.0).round() / 2.0).max(1.0);
                         r.letter_spacing *= s;
@@ -623,7 +624,23 @@ pub fn rescale(doc: &mut Document, to: CanvasSize) {
                     }
                 }
                 Element::Image(i) => i.frame = map(&i.frame),
-                Element::Pro6(_) => {}
+                Element::Pro6(p) => {
+                    if let Some(sh) = p.shape.as_mut() {
+                        sh.frame = map(&sh.frame);
+                        sh.corner_radius *= s;
+                        if let Some(o) = sh.stroke.as_mut() {
+                            o.width *= s;
+                        }
+                        if let ShapePath::Bezier { points, .. } = &mut sh.path {
+                            let pt = |(x, y): (f64, f64)| (ox + x * s, oy + y * s);
+                            for b in points {
+                                b.point = pt(b.point);
+                                b.behind = pt(b.behind);
+                                b.front = pt(b.front);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

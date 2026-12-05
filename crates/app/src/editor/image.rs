@@ -293,6 +293,8 @@ pub fn poll(
                                 media: im.media,
                                 fit: current.map_or(Fit::Fill, |b| b.fit),
                                 adjust: current.map_or_else(Adjust::default, |b| b.adjust),
+                                flip_h: false,
+                                flip_v: false,
                             }),
                         },
                         None,
@@ -401,6 +403,8 @@ fn set_as_background(
                     media: i.media.clone(),
                     fit: Fit::Fill,
                     adjust: i.adjust,
+                    flip_h: i.flip_h,
+                    flip_v: i.flip_v,
                 }),
             },
         ],
@@ -614,9 +618,9 @@ pub fn background_section(
         group: g,
         slide: s,
         image: Some(BackgroundImage {
-            media: bg.media.clone(),
             fit,
             adjust,
+            ..bg.clone()
         }),
     };
     ui.horizontal(|ui| {

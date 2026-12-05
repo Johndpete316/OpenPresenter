@@ -591,6 +591,8 @@ fn adjusted_images_render_the_same_after_saving_and_reopening() {
             media: media.clone(),
             fit: doc::Fit::Stretch,
             adjust: doc::Adjust::default(),
+            flip_h: false,
+            flip_v: false,
         });
         let mut fg = image_box(
             media.clone(),
@@ -719,6 +721,8 @@ fn adjust_timing() {
         },
         fit: doc::Fit::Fill,
         adjust: doc::Adjust::default(),
+        flip_h: false,
+        flip_v: false,
     });
     for i in 0..6 {
         if let Some(b) = d.groups[0].slides[0].background_image.as_mut() {
@@ -967,4 +971,36 @@ fn fit_scaled_image_keeps_its_shape_and_odd_boxes_are_safe() {
     let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
     assert_eq!(px(&fr, 400, 30), [40, 40, 220, 255]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A background picture flipped in the `.pro6` (or set here) is drawn mirrored.
+#[test]
+fn flipped_background_images_are_drawn_mirrored() {
+    let mut f = fonts();
+    let dir = std::env::temp_dir().join(format!("render-bgflip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Media")).unwrap();
+    write_test_png(&dir.join("Media/pic.png"));
+    let mut d = load("render_1024x768.pro6");
+    d.path = dir.join("x.opres");
+    {
+        let s = &mut d.groups[0].slides[0];
+        s.elements.clear();
+        s.background_image = Some(doc::BackgroundImage {
+            media: doc::MediaRef {
+                path: "Media/pic.png".into(),
+                sha256: None,
+            },
+            fit: doc::Fit::Stretch,
+            adjust: doc::Adjust::default(),
+            flip_h: true,
+            flip_v: false,
+        });
+    }
+    let fr = render(&mut f, &d, 0, 1024, 768).unwrap();
+    assert!(fr.warnings.is_empty(), "{:?}", fr.warnings);
+    // The picture is red on the left and blue on the right; flipped, the other way.
+    assert_eq!(px(&fr, 5, 5)[..3], [40, 40, 220]);
+    assert_eq!(px(&fr, 1018, 760)[..3], [220, 40, 40]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

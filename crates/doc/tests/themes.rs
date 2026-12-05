@@ -30,6 +30,8 @@ fn theme_files_round_trip_with_media_relative_to_the_theme() {
         },
         fit: doc::Fit::Fill,
         adjust: doc::Adjust::default(),
+        flip_h: false,
+        flip_v: false,
     });
     let t = Theme::from_slide("Sunday", &d, (0, 0)).unwrap();
     let file = dir.join("Themes").join(doc::theme::file_name("Sunday"));
