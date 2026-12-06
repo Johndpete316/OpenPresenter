@@ -65,6 +65,7 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: "{#Stage}\openpresenter.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\pp6tool.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\oplisten.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion

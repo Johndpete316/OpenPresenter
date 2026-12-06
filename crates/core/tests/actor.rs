@@ -1506,3 +1506,59 @@ fn deleting_the_live_slide_preloads_the_saved_versions_next_video() {
     drop(core);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn auto_advance_moves_only_if_the_live_slide_is_unchanged() {
+    let (core, rx) = start(CoreConfig::default());
+    let song = fixture("song_1024x768.pro6");
+    core.send(Command::GoTo {
+        presentation: song.clone(),
+        position: 0,
+    });
+    let next = |s: &ShowState| s.next_slide().map(|(_, _, n, _)| n);
+    let s = wait(&rx, "live", |s| pos(s) == Some(0) && next(s).is_some());
+    let to = next(&s).unwrap();
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: 0,
+        to,
+    });
+    let s = wait(&rx, "advanced", |s| pos(s) == Some(to));
+    let after = next(&s).unwrap();
+    // Stale: the slide it was heard on is no longer live.
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: 0,
+        to,
+    });
+    // Wrong target: not what Next would show.
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: to,
+        to: after + 1,
+    });
+    // Frozen: the operator is holding.
+    core.send(Command::Freeze(true));
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: to,
+        to: after,
+    });
+    core.send(Command::Freeze(false));
+    core.send(Command::Blank(true));
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: to,
+        to: after,
+    });
+    wait(&rx, "blanked", |s| s.blanked);
+    core.send(Command::Blank(false));
+    let s = wait(&rx, "unblanked", |s| !s.blanked);
+    assert_eq!(pos(&s), Some(to), "nothing moved");
+    core.send(Command::AutoAdvance {
+        presentation: song.clone(),
+        from: to,
+        to: after,
+    });
+    wait(&rx, "advanced again", |s| pos(s) == Some(after));
+}

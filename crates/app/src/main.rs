@@ -17,6 +17,8 @@ mod gl;
 mod grid_menu;
 mod keys;
 mod library_menu;
+mod listen;
+mod listen_ui;
 mod media_scan;
 mod media_thumbs;
 mod operator;
@@ -488,6 +490,7 @@ fn main() -> ExitCode {
         stage_tick: started,
         remote,
         remote_images,
+        listen: None,
         sent_size: None,
         monitor_override: args.monitor,
         windowed_output: args.windowed_output,
@@ -515,6 +518,9 @@ fn main() -> ExitCode {
         quitting: false,
         exit_code: ExitCode::SUCCESS,
     };
+    if app.settings.listen.enabled && app.settings.listen.listen_on_start {
+        app.start_listening();
+    }
     if let Err(e) = event_loop.run_app(&mut app) {
         console::fatal(&format!("The display event loop stopped unexpectedly: {e}"));
         return ExitCode::FAILURE;
@@ -634,6 +640,8 @@ struct App {
     remote: Option<web::WebRemote>,
     /// Fonts and poster frames for the phone remote (kept across restarts of it).
     remote_images: web::Images,
+    /// Audio follow (oplisten), while listening.
+    listen: Option<listen::Listener>,
     sent_size: Option<(u32, u32)>,
     monitor_override: Option<usize>,
     windowed_output: bool,
@@ -1211,9 +1219,17 @@ impl App {
         {
             return false;
         }
-        let Some(cmd) =
-            keys::key_name(&event.logical_key).and_then(|k| self.settings.keys.command_for(&k))
-        else {
+        let name = keys::key_name(&event.logical_key);
+        if let (Some(k), Some(l)) = (&name, &self.listen)
+            && self.settings.keys.is_listen_auto(k)
+        {
+            let on = !l.auto();
+            l.set_auto(on);
+            tracing::info!(on, "audio follow: auto-advance (key)");
+            self.request_redraw();
+            return true;
+        }
+        let Some(cmd) = name.and_then(|k| self.settings.keys.command_for(&k)) else {
             return false;
         };
         self.send(cmd);
@@ -1280,6 +1296,73 @@ impl App {
                 let _ = proxy.send_event(UserEvent::Library(Box::new(idx), status));
             },
         );
+    }
+
+    /// Start oplisten (audio follow). Never blocks: it starts on its own thread.
+    fn start_listening(&mut self) {
+        let Some(exe) = listen::exe_path() else {
+            self.ui
+                .app_notices
+                .push("Audio follow: couldn't find OpenPresenter's folder.".into());
+            return;
+        };
+        let wake = self.proxy.clone();
+        self.listen = Some(listen::Listener::start(
+            exe,
+            &self.settings.listen,
+            self.core.clone(),
+            self.core.subscribe(None),
+            move || {
+                let _ = wake.send_event(UserEvent::Repaint(Duration::ZERO));
+            },
+        ));
+        tracing::info!("audio follow: listening");
+    }
+
+    fn act_listen(&mut self, a: ui::ListenAction) {
+        match a {
+            ui::ListenAction::Start => {
+                if self.listen.is_none() {
+                    self.start_listening();
+                }
+            }
+            ui::ListenAction::Stop => {
+                // Dropping it asks oplisten to finish; nothing waits for that here.
+                self.listen = None;
+                tracing::info!("audio follow: stopped");
+            }
+            ui::ListenAction::Auto(on) => {
+                if let Some(l) = &self.listen {
+                    l.set_auto(on);
+                    tracing::info!(on, "audio follow: auto-advance");
+                }
+            }
+            ui::ListenAction::Training(on) => {
+                if let Some(l) = &self.listen {
+                    l.set_training(on);
+                    tracing::info!(on, "audio follow: training");
+                }
+            }
+            ui::ListenAction::Settings(new) => {
+                if let Some(l) = &self.listen {
+                    l.set_threshold(new.threshold);
+                }
+                if !new.enabled {
+                    self.listen = None;
+                }
+                self.settings.listen = *new;
+                self.save_settings();
+            }
+            ui::ListenAction::ChooseFolder => {
+                if let Some(d) = rfd::FileDialog::new()
+                    .set_title("Choose a folder for audio follow's recordings")
+                    .pick_folder()
+                {
+                    self.settings.listen.folder = Some(d);
+                    self.save_settings();
+                }
+            }
+        }
     }
 
     fn save_settings(&mut self) {
@@ -1359,6 +1442,7 @@ impl App {
                     r.regenerate_pin();
                 }
             }
+            UiAction::Listen(a) => self.act_listen(a),
             UiAction::RemoteEnabled(on) => {
                 self.settings.web.enabled = on;
                 self.save_settings();
@@ -1657,6 +1741,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     None => ui::RemoteStatus::default(),
                 };
+                self.ui.listen = self.listen.as_mut().map(|l| l.status().clone());
                 let (show, settings, ui_state, thumbs) =
                     (&self.show, &self.settings, &mut self.ui, &self.thumbs_tx);
                 let capture = self

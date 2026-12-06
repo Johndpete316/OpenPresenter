@@ -43,6 +43,9 @@ pub mod icon {
     pub const SQUARE: char = '\u{E45E}';
     /// Stopwatch (slide timers).
     pub const TIMER: char = '\u{E492}';
+    /// Audio follow: listening, and auto-advance.
+    pub const EAR: char = '\u{E70C}';
+    pub const LIGHTNING: char = '\u{E2DE}';
 }
 
 /// The brand palette (docs/branding/ICON.md, Colours). New UI uses these: dark neutral
