@@ -40,6 +40,8 @@ const TOAST_FOR: Duration = Duration::from_secs(8);
 /// Things the UI asks the app to do after the frame.
 pub enum UiAction {
     Core(Command),
+    /// New key bindings (saved; system-wide keys taken again).
+    SetKeys(Box<opcore::KeyBindings>),
     /// Ask GitHub for a newer release (the operator asked).
     CheckForUpdates,
     /// Download the offered update; it installs when it's verified.
@@ -201,6 +203,10 @@ pub struct UiState {
     pub remote: RemoteStatus,
     /// Audio follow's status while listening (refreshed by the app each frame).
     pub listen: Option<crate::listen::Status>,
+    /// Settings → Keys is waiting for a key press for this action.
+    pub key_capture: Option<opcore::KeyAction>,
+    /// System-wide audio follow keys: one line each (from `hotkeys`).
+    pub global_keys: Vec<String>,
     /// Audio inputs for Settings → Audio follow (listed in the background).
     pub listen_devices: crate::listen::SharedDevices,
     pub edit: crate::editor::EditState,
@@ -2411,7 +2417,11 @@ fn settings_window(
             match st.settings_tab {
                 SettingsTab::General => settings_general(ui, st, show, settings, actions),
                 SettingsTab::Folders => settings_folders(ui, st, settings, actions),
-                SettingsTab::Keys => settings_keys(ui, st, settings),
+                SettingsTab::Keys => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        settings_keys(ui, st, settings, actions);
+                    });
+                }
                 SettingsTab::Stage => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         crate::screen_map::stage_settings(ui, st, settings, actions);
@@ -2815,36 +2825,121 @@ fn settings_folders(
     );
 }
 
-fn settings_keys(ui: &mut egui::Ui, st: &UiState, settings: &Settings) {
+fn settings_keys(
+    ui: &mut egui::Ui,
+    st: &mut UiState,
+    settings: &Settings,
+    actions: &mut Vec<UiAction>,
+) {
+    use opcore::KeyAction;
     let k = &settings.keys;
+    let mut changed: Option<opcore::KeyBindings> = None;
+    let mut row = |ui: &mut egui::Ui, st: &mut UiState, a: KeyAction| {
+        ui.label(a.label());
+        ui.horizontal_wrapped(|ui| {
+            let list = k.list(a);
+            for (i, key) in list.iter().enumerate() {
+                let others = k.conflicts(key, a);
+                let mut text = RichText::new(format!("{key}  ×"));
+                if !others.is_empty() {
+                    text = text.color(Color32::YELLOW);
+                }
+                let mut hover = "Click to remove".to_owned();
+                if !others.is_empty() {
+                    let names: Vec<&str> = others.iter().map(|o| o.label()).collect();
+                    hover = format!("Also used for {}. {hover}", names.join(", "));
+                }
+                if ui.small_button(text).on_hover_text(hover).clicked() {
+                    let mut new = changed.take().unwrap_or_else(|| k.clone());
+                    new.list_mut(a).remove(i);
+                    changed = Some(new);
+                }
+            }
+            if st.key_capture == Some(a) {
+                ui.label(
+                    RichText::new("Press a key… (Esc cancels)")
+                        .color(Color32::from_rgb(132, 96, 214)),
+                );
+                if ui.small_button("Cancel").clicked() {
+                    st.key_capture = None;
+                }
+            } else if ui
+                .small_button("+ Add")
+                .on_hover_text("Then press the key (with Ctrl, Alt or Shift if you like)")
+                .clicked()
+            {
+                st.key_capture = Some(a);
+            }
+        });
+        ui.end_row();
+    };
+    ui.heading("Slides");
     egui::Grid::new("keys")
         .num_columns(2)
         .striped(true)
         .show(ui, |ui| {
-            for (name, list) in [
-                ("Next", &k.next),
-                ("Previous", &k.prev),
-                ("Clear Text", &k.clear_text),
-                ("Clear Background", &k.clear_background),
-                ("Clear All", &k.clear_all),
-                ("Freeze", &k.freeze),
-                ("Blank", &k.blank),
-                ("Audio follow: Auto on/off", &k.listen_auto),
-            ] {
-                ui.label(name);
-                ui.label(list.join(", "));
-                ui.end_row();
+            for a in &KeyAction::ALL[..7] {
+                row(ui, st, *a);
             }
         });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+    ui.heading("Audio follow");
+    egui::Grid::new("listen_keys")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for a in &KeyAction::ALL[7..] {
+                row(ui, st, *a);
+            }
+        });
     ui.label(
-        RichText::new(format!(
-            "To change keys, edit [keys] in {} and restart.",
-            st.settings_path
-        ))
+        RichText::new(
+            "\"Auto: on\" starts listening first if needed. These keys do nothing while audio follow is off in its settings.",
+        )
         .small()
         .weak(),
     );
+    let mut global = k.listen_global;
+    if ui
+        .checkbox(
+            &mut global,
+            "Audio follow keys work when OpenPresenter isn't in front (Stream Deck)",
+        )
+        .on_hover_text(
+            "Takes the keys system-wide. Only keys with Ctrl, Alt or Win, or F13–F24, so typing in other programs isn't affected.",
+        )
+        .changed()
+    {
+        let mut new = changed.take().unwrap_or_else(|| k.clone());
+        new.listen_global = global;
+        changed = Some(new);
+    }
+    if k.listen_global {
+        for line in &st.global_keys {
+            ui.label(RichText::new(line).small());
+        }
+        if st.global_keys.is_empty() {
+            ui.label(
+                RichText::new("No audio follow keys set yet.")
+                    .small()
+                    .weak(),
+            );
+        }
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("Restore default keys").clicked() {
+            changed = Some(opcore::KeyBindings::default());
+        }
+        ui.label(
+            RichText::new(format!("Saved in [keys] in {}.", st.settings_path))
+                .small()
+                .weak(),
+        );
+    });
+    if let Some(new) = changed {
+        actions.push(UiAction::SetKeys(Box::new(new)));
+    }
 }
 
 fn settings_log(ui: &mut egui::Ui, st: &UiState, show: &ShowState, log_lines: &[String]) {

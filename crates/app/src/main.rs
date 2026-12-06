@@ -15,6 +15,7 @@ mod esv;
 mod file_menu;
 mod gl;
 mod grid_menu;
+mod hotkeys;
 mod keys;
 mod library_menu;
 mod listen;
@@ -152,6 +153,8 @@ pub enum UserEvent {
         message: String,
     },
     OutputFailed(String),
+    /// A system-wide key was pressed (its id from `hotkeys`).
+    GlobalKey(u32),
     Captured {
         path: PathBuf,
         result: Result<(), String>,
@@ -491,6 +494,8 @@ fn main() -> ExitCode {
         remote,
         remote_images,
         listen: None,
+        mods: opcore::keys::Mods::default(),
+        global_keys: hotkeys::GlobalKeys::new(),
         sent_size: None,
         monitor_override: args.monitor,
         windowed_output: args.windowed_output,
@@ -642,6 +647,10 @@ struct App {
     remote_images: web::Images,
     /// Audio follow (oplisten), while listening.
     listen: Option<listen::Listener>,
+    /// Modifier keys held now (for chords like Ctrl+Alt+F13).
+    mods: opcore::keys::Mods,
+    /// System-wide audio follow keys (Stream Deck).
+    global_keys: hotkeys::GlobalKeys,
     sent_size: Option<(u32, u32)>,
     monitor_override: Option<usize>,
     windowed_output: bool,
@@ -1219,21 +1228,95 @@ impl App {
         {
             return false;
         }
-        let name = keys::key_name(&event.logical_key);
-        if let (Some(k), Some(l)) = (&name, &self.listen)
-            && self.settings.keys.is_listen_auto(k)
-        {
-            let on = !l.auto();
-            l.set_auto(on);
-            tracing::info!(on, "audio follow: auto-advance (key)");
-            self.request_redraw();
+        let Some(name) = keys::key_name(&event.logical_key) else {
+            return false;
+        };
+        let keys = &self.settings.keys;
+        if let Some(l) = keys.listen_for(&name, self.mods) {
+            self.listen_key(l);
             return true;
         }
-        let Some(cmd) = name.and_then(|k| self.settings.keys.command_for(&k)) else {
+        let Some(cmd) = keys.command_for_press(&name, self.mods) else {
             return false;
         };
         self.send(cmd);
         true
+    }
+
+    /// Settings → Keys is waiting for a key: this press is it. `true` = used.
+    fn capture_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        let Some(target) = self.ui.key_capture else {
+            return false;
+        };
+        if event.state != ElementState::Pressed || event.repeat {
+            return true;
+        }
+        match &event.logical_key {
+            Key::Named(
+                NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Shift
+                | NamedKey::Super
+                | NamedKey::Meta,
+            ) => return true, // wait for the key that goes with them
+            Key::Named(NamedKey::Escape) => {
+                self.ui.key_capture = None;
+                self.request_redraw();
+                return true;
+            }
+            _ => {}
+        }
+        let Some(name) = keys::key_name(&event.logical_key) else {
+            return true;
+        };
+        let chord = opcore::keys::Chord::from_press(&name, self.mods).to_string();
+        self.ui.key_capture = None;
+        let list = self.settings.keys.list_mut(target);
+        if !list.iter().any(|k| k.eq_ignore_ascii_case(&chord)) {
+            list.push(chord.clone());
+            tracing::info!(key = %chord, action = target.label(), "key bound");
+            self.keys_changed();
+        }
+        self.request_redraw();
+        true
+    }
+
+    fn keys_changed(&mut self) {
+        self.save_settings();
+        self.global_keys.sync(&self.settings.keys, &self.proxy);
+        self.ui.global_keys = self.global_keys.status.clone();
+    }
+
+    /// An audio follow key (from the operator, output or stage window, or system-wide).
+    fn listen_key(&mut self, l: opcore::keys::ListenKey) {
+        use opcore::keys::ListenKey as L;
+        if !self.settings.listen.enabled {
+            tracing::info!(
+                ?l,
+                "audio follow key ignored: audio follow is off in Settings"
+            );
+            return;
+        }
+        match l {
+            L::Toggle if self.listen.is_some() => self.act_listen(ui::ListenAction::Stop),
+            L::Toggle | L::Start => self.act_listen(ui::ListenAction::Start),
+            L::Stop => self.act_listen(ui::ListenAction::Stop),
+            L::AutoToggle => {
+                if let Some(l) = &self.listen {
+                    let on = !l.auto();
+                    self.act_listen(ui::ListenAction::Auto(on));
+                }
+            }
+            L::AutoOn => {
+                self.act_listen(ui::ListenAction::Start);
+                self.act_listen(ui::ListenAction::Auto(true));
+            }
+            L::AutoOff => self.act_listen(ui::ListenAction::Auto(false)),
+        }
+        tracing::info!(?l, "audio follow key");
+        self.request_redraw();
     }
 
     /// Ask what to do with unsaved edits before closing. `false` = don't close.
@@ -1374,6 +1457,10 @@ impl App {
     fn act(&mut self, el: &ActiveEventLoop, action: UiAction) {
         match action {
             UiAction::Core(c) => self.send(c),
+            UiAction::SetKeys(k) => {
+                self.settings.keys = *k;
+                self.keys_changed();
+            }
             UiAction::AddLibraryFolder => {
                 if let Some(d) = rfd::FileDialog::new()
                     .set_title("Choose a library folder")
@@ -1648,6 +1735,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.read_screens(el);
         self.update_screen_state();
         self.sync_stage(el, false);
+        self.global_keys.sync(&self.settings.keys, &self.proxy);
+        self.ui.global_keys = self.global_keys.status.clone();
         if self.show.output_enabled {
             self.enable_output(el);
         }
@@ -1660,6 +1749,25 @@ impl ApplicationHandler<UserEvent> for App {
         let is_output = self.output.as_ref().is_some_and(|o| o.id() == id);
         let is_operator = self.operator.as_ref().is_some_and(|o| o.window.id() == id);
         let is_stage = self.stage.as_ref().is_some_and(|s| s.id() == id);
+        if let WindowEvent::ModifiersChanged(m) = &event {
+            let st = m.state();
+            self.mods = opcore::keys::Mods {
+                ctrl: st.control_key(),
+                alt: st.alt_key(),
+                shift: st.shift_key(),
+                logo: st.super_key(),
+            };
+        }
+        if let WindowEvent::Focused(false) = &event {
+            // Releases while another window is in front never arrive.
+            self.mods = opcore::keys::Mods::default();
+        }
+        if let WindowEvent::KeyboardInput { event: k, .. } = &event
+            && is_operator
+            && self.capture_key(k)
+        {
+            return;
+        }
         if let WindowEvent::KeyboardInput { event: k, .. } = &event
             && (is_output || is_operator || is_stage)
             && self.handle_key(k, is_operator)
@@ -1795,6 +1903,23 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ThumbReady => self.request_redraw(),
+            UserEvent::GlobalKey(id) => {
+                let Some((l, chord)) = self.global_keys.action(id) else {
+                    return;
+                };
+                // A taken key never reaches the window, so Settings → Keys gets it here.
+                if let Some(target) = self.ui.key_capture.take() {
+                    let chord = chord.to_owned();
+                    let list = self.settings.keys.list_mut(target);
+                    if !list.iter().any(|k| k.eq_ignore_ascii_case(&chord)) {
+                        list.push(chord);
+                        self.keys_changed();
+                    }
+                    self.request_redraw();
+                } else {
+                    self.listen_key(l);
+                }
+            }
             UserEvent::Library(idx, status) => {
                 self.ui.library = *idx;
                 self.ui.library_status = status;

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::Command;
+use crate::keys::{Chord, ListenKey, Mods, binding_matches};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -305,7 +306,8 @@ impl Default for StageLayout {
 }
 
 /// Key names follow winit's logical key names (`PageDown`, `ArrowRight`, `F1`,
-/// `Space`) or a single character (`.`, `b`). Matching is case-insensitive.
+/// `Space`) or a single character (`.`, `b`), optionally with modifiers
+/// (`Ctrl+Alt+F13`; see [`crate::keys`]). Matching is case-insensitive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeyBindings {
@@ -319,6 +321,17 @@ pub struct KeyBindings {
     pub blank: Vec<String>,
     /// Turns audio follow's auto-advance on and off (while listening).
     pub listen_auto: Vec<String>,
+    /// Audio follow: auto-advance on (starts listening if needed) / off.
+    pub listen_auto_on: Vec<String>,
+    pub listen_auto_off: Vec<String>,
+    /// Audio follow: start / stop listening, or one key for both.
+    pub listen_toggle: Vec<String>,
+    pub listen_start: Vec<String>,
+    pub listen_stop: Vec<String>,
+    /// The audio follow keys also work while another program is in front (for a
+    /// Stream Deck or a macro pad). Only keys with Ctrl, Alt or Super, or F13–F24,
+    /// are taken system-wide, so typing elsewhere is never affected.
+    pub listen_global: bool,
 }
 
 impl Default for KeyBindings {
@@ -334,36 +347,153 @@ impl Default for KeyBindings {
             freeze: v(&["F4"]),
             blank: v(&["F5"]),
             listen_auto: v(&["F6"]),
+            listen_auto_on: Vec::new(),
+            listen_auto_off: Vec::new(),
+            listen_toggle: Vec::new(),
+            listen_start: Vec::new(),
+            listen_stop: Vec::new(),
+            listen_global: false,
+        }
+    }
+}
+
+/// Which list of [`KeyBindings`] (for the settings page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyAction {
+    Next,
+    Prev,
+    ClearText,
+    ClearBackground,
+    ClearAll,
+    Freeze,
+    Blank,
+    Listen(ListenKey),
+}
+
+impl KeyAction {
+    /// In the order they're checked (and shown).
+    pub const ALL: [KeyAction; 13] = [
+        KeyAction::Next,
+        KeyAction::Prev,
+        KeyAction::ClearText,
+        KeyAction::ClearBackground,
+        KeyAction::ClearAll,
+        KeyAction::Freeze,
+        KeyAction::Blank,
+        KeyAction::Listen(ListenKey::Toggle),
+        KeyAction::Listen(ListenKey::Start),
+        KeyAction::Listen(ListenKey::Stop),
+        KeyAction::Listen(ListenKey::AutoToggle),
+        KeyAction::Listen(ListenKey::AutoOn),
+        KeyAction::Listen(ListenKey::AutoOff),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyAction::Next => "Next",
+            KeyAction::Prev => "Previous",
+            KeyAction::ClearText => "Clear Text",
+            KeyAction::ClearBackground => "Clear Background",
+            KeyAction::ClearAll => "Clear All",
+            KeyAction::Freeze => "Freeze",
+            KeyAction::Blank => "Blank",
+            KeyAction::Listen(ListenKey::Toggle) => "Listen: start/stop",
+            KeyAction::Listen(ListenKey::Start) => "Listen: start",
+            KeyAction::Listen(ListenKey::Stop) => "Listen: stop",
+            KeyAction::Listen(ListenKey::AutoToggle) => "Auto: on/off",
+            KeyAction::Listen(ListenKey::AutoOn) => "Auto: on",
+            KeyAction::Listen(ListenKey::AutoOff) => "Auto: off",
         }
     }
 }
 
 impl KeyBindings {
-    /// The key turns auto-advance on or off (handled by the app, not the core).
-    pub fn is_listen_auto(&self, key: &str) -> bool {
-        self.listen_auto.iter().any(|k| k.eq_ignore_ascii_case(key))
+    pub fn list(&self, a: KeyAction) -> &Vec<String> {
+        match a {
+            KeyAction::Next => &self.next,
+            KeyAction::Prev => &self.prev,
+            KeyAction::ClearText => &self.clear_text,
+            KeyAction::ClearBackground => &self.clear_background,
+            KeyAction::ClearAll => &self.clear_all,
+            KeyAction::Freeze => &self.freeze,
+            KeyAction::Blank => &self.blank,
+            KeyAction::Listen(ListenKey::Toggle) => &self.listen_toggle,
+            KeyAction::Listen(ListenKey::Start) => &self.listen_start,
+            KeyAction::Listen(ListenKey::Stop) => &self.listen_stop,
+            KeyAction::Listen(ListenKey::AutoToggle) => &self.listen_auto,
+            KeyAction::Listen(ListenKey::AutoOn) => &self.listen_auto_on,
+            KeyAction::Listen(ListenKey::AutoOff) => &self.listen_auto_off,
+        }
     }
 
-    /// The command bound to a key name, if any.
-    pub fn command_for(&self, key: &str) -> Option<Command> {
-        let hit = |list: &[String]| list.iter().any(|k| k.eq_ignore_ascii_case(key));
-        if hit(&self.next) {
-            Some(Command::Next)
-        } else if hit(&self.prev) {
-            Some(Command::Prev)
-        } else if hit(&self.clear_all) {
-            Some(Command::ClearAll)
-        } else if hit(&self.clear_text) {
-            Some(Command::ClearText)
-        } else if hit(&self.clear_background) {
-            Some(Command::ClearBackground)
-        } else if hit(&self.freeze) {
-            Some(Command::FreezeToggle)
-        } else if hit(&self.blank) {
-            Some(Command::BlankToggle)
-        } else {
-            None
+    pub fn list_mut(&mut self, a: KeyAction) -> &mut Vec<String> {
+        match a {
+            KeyAction::Next => &mut self.next,
+            KeyAction::Prev => &mut self.prev,
+            KeyAction::ClearText => &mut self.clear_text,
+            KeyAction::ClearBackground => &mut self.clear_background,
+            KeyAction::ClearAll => &mut self.clear_all,
+            KeyAction::Freeze => &mut self.freeze,
+            KeyAction::Blank => &mut self.blank,
+            KeyAction::Listen(ListenKey::Toggle) => &mut self.listen_toggle,
+            KeyAction::Listen(ListenKey::Start) => &mut self.listen_start,
+            KeyAction::Listen(ListenKey::Stop) => &mut self.listen_stop,
+            KeyAction::Listen(ListenKey::AutoToggle) => &mut self.listen_auto,
+            KeyAction::Listen(ListenKey::AutoOn) => &mut self.listen_auto_on,
+            KeyAction::Listen(ListenKey::AutoOff) => &mut self.listen_auto_off,
         }
+    }
+
+    /// What a key press does: audio follow lists first, then the core's commands.
+    pub fn action_for(&self, key: &str, mods: Mods) -> Option<KeyAction> {
+        let hit = |list: &[String]| list.iter().any(|b| binding_matches(b, key, mods));
+        let mut order = KeyAction::ALL;
+        order.rotate_left(7); // audio follow first: its keys are deliberate choices
+        order.into_iter().find(|a| hit(self.list(*a)))
+    }
+
+    /// The audio follow action for a key press, if any.
+    pub fn listen_for(&self, key: &str, mods: Mods) -> Option<ListenKey> {
+        match self.action_for(key, mods)? {
+            KeyAction::Listen(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// The command bound to a key name (no modifiers held), if any.
+    pub fn command_for(&self, key: &str) -> Option<Command> {
+        self.command_for_press(key, Mods::default())
+    }
+
+    /// The core command for a key press, if any.
+    pub fn command_for_press(&self, key: &str, mods: Mods) -> Option<Command> {
+        Some(match self.action_for(key, mods)? {
+            KeyAction::Next => Command::Next,
+            KeyAction::Prev => Command::Prev,
+            KeyAction::ClearAll => Command::ClearAll,
+            KeyAction::ClearText => Command::ClearText,
+            KeyAction::ClearBackground => Command::ClearBackground,
+            KeyAction::Freeze => Command::FreezeToggle,
+            KeyAction::Blank => Command::BlankToggle,
+            KeyAction::Listen(_) => return None,
+        })
+    }
+
+    /// Other actions already using this chord (to warn on the settings page).
+    pub fn conflicts(&self, chord: &str, except: KeyAction) -> Vec<KeyAction> {
+        let Some(c) = Chord::parse(chord) else {
+            return Vec::new();
+        };
+        KeyAction::ALL
+            .into_iter()
+            .filter(|a| *a != except)
+            .filter(|a| {
+                self.list(*a)
+                    .iter()
+                    .filter_map(|b| Chord::parse(b))
+                    .any(|b| b.matches(&c.key, c.mods) || c.matches(&b.key, b.mods))
+            })
+            .collect()
     }
 }
 
@@ -498,5 +628,40 @@ mod tests {
         assert_eq!(f.new_presentations_folder(), Some(PathBuf::from("/opres")));
         let missing = Settings::load(Path::new("/definitely/not/here.toml")).unwrap();
         assert_eq!(missing, Settings::default());
+    }
+
+    #[test]
+    fn listen_keys() {
+        let mut k = KeyBindings::default();
+        let none = Mods::default();
+        let ca = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+        assert_eq!(k.listen_for("F6", none), Some(ListenKey::AutoToggle));
+        assert_eq!(k.command_for("F6"), None);
+        k.listen_toggle = vec!["Ctrl+Alt+L".into()];
+        k.listen_auto_on = vec!["F13".into()];
+        assert_eq!(k.listen_for("l", ca), Some(ListenKey::Toggle));
+        assert_eq!(k.listen_for("l", none), None);
+        assert_eq!(k.listen_for("F13", none), Some(ListenKey::AutoOn));
+        // Plain F1 doesn't fire with Ctrl+Alt held.
+        assert_eq!(k.command_for_press("F1", ca), None);
+        assert_eq!(k.command_for_press("F1", none), Some(Command::ClearAll));
+        assert_eq!(
+            k.conflicts("F1", KeyAction::Listen(ListenKey::Start)),
+            [KeyAction::ClearAll]
+        );
+        assert!(
+            k.conflicts("F13", KeyAction::Listen(ListenKey::AutoOn))
+                .is_empty()
+        );
+        let s: Settings =
+            toml::from_str("[keys]\nlisten_stop = [\"Ctrl+Alt+F14\"]\nlisten_global = true\n")
+                .unwrap();
+        assert!(s.keys.listen_global);
+        assert_eq!(s.keys.listen_for("F14", ca), Some(ListenKey::Stop));
+        assert_eq!(s.keys.listen_auto, ["F6"]);
     }
 }
