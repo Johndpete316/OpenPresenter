@@ -39,6 +39,10 @@ const LEARN_MIN_SOUND: f64 = 0.4;
 pub const MIN_CONFIDENCE: f32 = 0.15;
 /// A status line every this-many seconds.
 const STATUS_EVERY_S: f64 = 1.0;
+/// A pause this long within this many frames (about 1 s) of the end of the learned
+/// sound counts as the end.
+const END_PAUSE_S: f64 = 0.3;
+const END_SLOP_FRAMES: usize = 23;
 
 /// A snapshot of what the listener is doing (pipe mode's `state` line).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,10 @@ impl LiveSlide {
     /// presentation, and only if it has text. Moving onto a blank slide or into the
     /// next item is left to the operator (holds, repeats and endings vary).
     pub fn advance_target(&self) -> Option<usize> {
+        // Leaving the title waits on whoever is speaking, not on the music.
+        if self.kind() == "title" {
+            return None;
+        }
         if self.next_known {
             self.next
                 .as_ref()
@@ -240,7 +248,11 @@ pub struct Reference {
     pub hop: usize,
     /// "this session" or the session it was learned in.
     pub source: String,
+    /// Frames with sound only (older files also have silent frames, dropped on load).
     pub frames: Vec<Chroma>,
+    /// Silent frames between the last sound and the operator's press.
+    #[serde(default)]
+    pub tail: usize,
 }
 
 /// One learned pass of a part.
@@ -252,6 +264,9 @@ pub struct RefPass {
     pub source: String,
     /// Learned in this session (not saved yet).
     pub fresh: bool,
+    /// Silent frames between the last sound and the operator's press (the frames
+    /// themselves are dropped: silence is never matched or scored).
+    pub tail: usize,
 }
 
 impl RefPass {
@@ -313,6 +328,7 @@ impl Refs {
                         ));
                     }
                     Some(r) if r.sample_rate == sample_rate && r.hop == HOP => {
+                        let (frames, tail) = without_silence(r.frames, r.tail);
                         let group = if r.group.is_empty() || !per_verse {
                             r.kind.clone()
                         } else {
@@ -323,9 +339,10 @@ impl Refs {
                             &r.kind,
                             RefPass {
                                 group,
-                                frames: Arc::new(r.frames),
+                                frames: Arc::new(frames),
                                 source: r.source,
                                 fresh: false,
+                                tail,
                             },
                         );
                     }
@@ -408,6 +425,7 @@ impl Refs {
 
     fn learn(&mut self, slide: &LiveSlide, frames: Vec<Chroma>) {
         let group = self.group_of(slide);
+        let (frames, tail) = without_silence(frames, 0);
         self.insert(
             &slide.title,
             &slide.kind(),
@@ -416,6 +434,7 @@ impl Refs {
                 frames: Arc::new(frames),
                 source: "this session".into(),
                 fresh: true,
+                tail,
             },
         );
     }
@@ -465,6 +484,7 @@ impl Refs {
                         .iter()
                         .map(|c| c.map(|v| (v * 1000.0).round() / 1000.0))
                         .collect(),
+                    tail: p.tail,
                 };
                 let ok = std::fs::create_dir_all(&folder).is_ok()
                     && serde_json::to_string(&r)
@@ -477,6 +497,14 @@ impl Refs {
         }
         written
     }
+}
+
+/// Drop silent frames (silence is neither matched nor scored), counting the ones
+/// after the last sound into the tail.
+fn without_silence(frames: Vec<Chroma>, tail: usize) -> (Vec<Chroma>, usize) {
+    let trailing = frames.iter().rev().take_while(|c| is_silent(c)).count();
+    let kept = frames.into_iter().filter(|c| !is_silent(c)).collect();
+    (kept, tail + trailing)
 }
 
 /// A file name from a title: letters, digits, spaces and a few safe marks.
@@ -504,6 +532,10 @@ struct Open {
     /// have sound.
     labels: Vec<String>,
     ref_sounds: Vec<usize>,
+    /// For each follower: its pass's silent tail (frames), and when it reached the
+    /// end of its pass's sound.
+    tails: Vec<usize>,
+    at_end: Vec<Option<f64>>,
     /// "N reference(s)", or `None` with nothing to follow.
     reference: Option<String>,
     suggestion: Option<(f64, f32)>,
@@ -585,6 +617,8 @@ impl Engine {
             o.followers.clear();
             o.labels.clear();
             o.ref_sounds.clear();
+            o.tails.clear();
+            o.at_end.clear();
             o.reference = None;
         }
     }
@@ -761,6 +795,7 @@ impl Engine {
             let mut followers = Vec::new();
             let mut labels = Vec::new();
             let mut ref_sounds = Vec::new();
+            let mut tails = Vec::new();
             for pass in &passes {
                 let feats = Arc::new(Featurizer::all(self.mode, &pass.frames));
                 let sound = pass.frames.iter().filter(|c| !is_silent(c)).count();
@@ -768,8 +803,10 @@ impl Engine {
                     followers.push(Follower::new(feats.clone(), sh, self.mode));
                     labels.push(pass.label());
                     ref_sounds.push(sound);
+                    tails.push(pass.tail);
                 }
             }
+            let at_end = vec![None; followers.len()];
             let reference = match passes.len() {
                 0 => None,
                 1 => Some(passes[0].label()),
@@ -782,6 +819,8 @@ impl Engine {
                 followers,
                 labels,
                 ref_sounds,
+                tails,
+                at_end,
                 reference,
                 suggestion: None,
                 matched: None,
@@ -837,17 +876,41 @@ impl Engine {
         let mut status_conf = None;
         if let Some(o) = self.open.as_mut() {
             o.frames.push(fr.chroma);
+            // Silence is skipped: a pause neither moves the followers nor counts
+            // for or against the match (references are kept without silence too).
             if !is_silent(&fr.chroma) {
                 o.sound += 1;
                 o.last_sound = t;
-            }
-            for f in &mut o.followers {
-                f.push(&fr.chroma);
+                for (f, at_end) in o.followers.iter_mut().zip(&mut o.at_end) {
+                    if let Some(p) = f.push(&fr.chroma)
+                        && p.index + 1 >= f.len()
+                        && at_end.is_none()
+                    {
+                        *at_end = Some(t);
+                    }
+                }
             }
             if let Some((bi, len, shift, p)) = o
                 .best_index()
                 .map(|(i, p)| (i, o.followers[i].len(), o.followers[i].shift, p))
             {
+                // Suggest END_LEAD_S before the operator's press last time: inside the
+                // sound, or a while after it ended if the press came after a pause.
+                let secs = |frames: usize| frames as f64 * HOP as f64 / f64::from(self.sample_rate);
+                let tail = o.tails[bi];
+                let wait = secs(tail.saturating_sub(end_frames));
+                let near_end = if end_frames >= tail {
+                    p.index + (end_frames - tail) + 1 >= len
+                } else {
+                    o.at_end[bi].is_some_and(|at| t - at >= wait)
+                };
+                // Or the music stopped just short of the end (a slower last line can
+                // leave the follower a little behind): the pause itself is the end.
+                let silent_for = t - o.last_sound;
+                let stopped_at_end = is_silent(&fr.chroma)
+                    && p.index + END_SLOP_FRAMES >= len
+                    && silent_for >= wait.max(END_PAUSE_S);
+                let near_end = near_end || stopped_at_end;
                 status_progress = Some(p.progress);
                 status_conf = Some(p.confidence());
                 let heard = p.frames as f32 / len as f32;
@@ -855,7 +918,7 @@ impl Engine {
                 if let Some(to) = target
                     && o.suggestion.is_none()
                     && heard >= MIN_HEARD
-                    && p.index + end_frames + 1 >= len
+                    && near_end
                     && p.confidence() >= MIN_CONFIDENCE
                     && o.sound > 0
                     && o.sound as f64 >= MIN_SOUND * o.ref_sounds[bi] as f64

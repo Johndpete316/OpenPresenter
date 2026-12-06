@@ -477,3 +477,72 @@ fn training_relearns_a_hymn_and_sets_its_old_references_aside() {
     assert!(!e.training());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The same recording played again (slide presses up to a second off) must score
+/// near 100%: silence isn't scored, so only the music decides.
+#[test]
+fn the_same_recording_again_scores_near_perfect() {
+    let s = song(
+        &[
+            ("Verse 1", 0.75, 0),
+            ("Verse 2", 0.82, 0),
+            ("Verse 3", 0.70, 0),
+            ("Verse 4", 0.78, 0),
+        ],
+        0.4,
+    );
+    let dir = std::env::temp_dir().join(format!("oplisten-same-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut first = Engine::new(RATE, Refs::empty(true), Match::Notes);
+    feed(&mut first, &s);
+    first.refs.save_new(&dir, RATE, "first", false);
+    for shift in [0.0, 0.02, 0.3, -0.5, 1.0] {
+        let mut again = Song {
+            audio: s.audio.clone(),
+            changes: s.changes.clone(),
+        };
+        for (i, c) in again.changes.iter_mut().enumerate() {
+            if i > 0 && c.1.is_some() {
+                c.0 += shift;
+            }
+        }
+        let (refs, _) = Refs::load(&dir, RATE, true);
+        let mut e = Engine::new(RATE, refs, Match::Notes);
+        let segs = feed(&mut e, &again);
+        for seg in &segs[..3] {
+            let c = seg
+                .confidence
+                .unwrap_or_else(|| panic!("{shift:+}: no suggestion for {}", seg.group));
+            assert!(c > 0.98, "{shift:+}: {} scored {c}", seg.group);
+            assert!(
+                seg.delta.unwrap().abs() <= 1.0 + shift.abs(),
+                "{shift:+}: {:?}",
+                seg.delta
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn never_suggests_leaving_the_title() {
+    let title = LiveSlide {
+        id: "p1".into(),
+        title: "Test Hymn".into(),
+        group: "Title".into(),
+        position: 1,
+        total: 3,
+        next: Some(listen::engine::NextSlide {
+            position: 2,
+            has_text: true,
+        }),
+        next_known: true,
+        held: false,
+    };
+    assert_eq!(title.advance_target(), None);
+    let verse = LiveSlide {
+        group: "Verse 1".into(),
+        ..title
+    };
+    assert_eq!(verse.advance_target(), Some(2));
+}
