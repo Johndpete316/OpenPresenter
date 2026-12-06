@@ -162,7 +162,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "clap",
  "crossbeam-channel",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "doc"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "pretty_assertions",
  "pro6",
@@ -2351,7 +2351,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listen"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "clap",
  "cpal",
@@ -2404,7 +2404,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "media"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "libloading 0.9.1",
  "serde",
@@ -3042,7 +3042,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opcore"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "crossbeam-channel",
  "doc",
@@ -3282,7 +3282,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "pp6tool"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "pro6"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cosmic-text",
  "doc",
@@ -5080,7 +5080,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "axum",
  "crossbeam-channel",
