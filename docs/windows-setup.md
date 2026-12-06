@@ -92,8 +92,8 @@ openpresenter.exe --open "C:\path\to\song.pro6" --monitor 1
    clicker's blank button (`.` or `b`) is Clear All. F1/F2/F3 = Clear All / Background / Text.
 4. Switch arrangement mid-song from the grid's Arrangement list: the slide on screen must stay.
 5. Relaunch: it starts blank (nothing live), by request.
-6. Key bindings live in `settings.toml` under `[keys]` (e.g. `next = ["PageDown", "Right"]`).
-   Restart to apply.
+6. Key bindings: Settings → Keys (click a key to remove it, **+ Add** then press the key).
+   They're saved in `settings.toml` under `[keys]` and apply at once.
 
 ## M5: looping video under text, audio routing
 
@@ -157,3 +157,11 @@ Work on **copies** of real presentations.
 after a partial upgrade). `sudo pacman -Syu` should fix it. Media was tested with those two
 libraries unpacked from the local pacman cache into a scratch folder via `LD_LIBRARY_PATH`.
 Nothing on the system was changed.
+
+## Audio follow keys and Stream Deck
+
+Settings → Keys → Audio follow has six actions: Listen start/stop, Listen start, Listen stop, Auto on/off (F6 by default), Auto on (starts listening first if needed) and Auto off. They do nothing while audio follow is off in Settings → Audio follow.
+1. On the Stream Deck, add a **Hotkey** action per button and give it an unusual key, e.g. `F13`–`F24` or `Ctrl+Alt+Shift+L`.
+2. In OpenPresenter, Settings → Keys → **+ Add** on the action, then press the Stream Deck button.
+3. To have the buttons work while another program is in front, tick **Audio follow keys work when OpenPresenter isn't in front**. Only keys with Ctrl, Alt or Win, or F13–F24, are taken system-wide; each key's line underneath says whether it worked (another program may already hold it).
+4. Check: with PowerPoint or a browser in front, press the buttons; the Listen and Auto toolbar buttons change, and the log shows `audio follow key`.

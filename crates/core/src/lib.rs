@@ -4,6 +4,7 @@
 mod actor;
 pub mod bible;
 mod command;
+pub mod keys;
 pub mod library;
 mod order;
 mod playlist;
@@ -20,9 +21,9 @@ pub use playlist::{
     ItemRef, Playlist, PlaylistError, PlaylistFile, PlaylistItem, load_dir as load_playlists,
 };
 pub use settings::{
-    EditorSettings, EsvSettings, GroupColor, IntegrationSettings, KeyBindings, ListenSettings,
-    MediaScaling, OutputSettings, Resolution, Settings, SettingsError, SlideScaling, StageLayout,
-    StageSettings, UpdateSettings, WebSettings,
+    EditorSettings, EsvSettings, GroupColor, IntegrationSettings, KeyAction, KeyBindings,
+    ListenSettings, MediaScaling, OutputSettings, Resolution, Settings, SettingsError,
+    SlideScaling, StageLayout, StageSettings, UpdateSettings, WebSettings,
 };
 pub use state::{Cued, Editing, Live, LoopState, MediaCue, Notice, NoticeLevel, ShowState};
 
