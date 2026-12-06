@@ -54,6 +54,9 @@ pub struct PipeState {
     pub confidence: Option<f32>,
     /// A suggestion was made on this slide.
     pub suggested: bool,
+    /// Training (relearning this hymn).
+    #[serde(default)]
+    pub training: bool,
 }
 
 /// What's live, as the phone remote reports it.
@@ -265,6 +268,8 @@ impl RefPass {
 pub struct Refs {
     map: HashMap<(String, String), Vec<RefPass>>,
     pub per_verse: bool,
+    /// Hymns retrained this session: their earlier references are set aside on save.
+    retrained: std::collections::HashSet<String>,
 }
 
 impl Refs {
@@ -383,6 +388,24 @@ impl Refs {
             .any(|p| p.fresh && p.group.eq_ignore_ascii_case(&group))
     }
 
+    /// Forget a hymn's earlier references (training replaces them).
+    fn retrain(&mut self, title: &str) {
+        if self.retrained.insert(title.to_owned()) {
+            for ((t, _), passes) in &mut self.map {
+                if t == title {
+                    passes.retain(|p| p.fresh);
+                }
+            }
+        }
+    }
+
+    /// Hymns retrained this session.
+    pub fn retrained(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.retrained.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
     fn learn(&mut self, slide: &LiveSlide, frames: Vec<Chroma>) {
         let group = self.group_of(slide);
         self.insert(
@@ -397,10 +420,36 @@ impl Refs {
         );
     }
 
-    /// Write the passes learned in this session to `dir/<hymn>/<group>.json`.
-    pub fn save_new(&self, dir: &Path, sample_rate: u32, session: &str) -> Vec<PathBuf> {
+    /// Write the passes learned in this session to `dir/<hymn>/<group>.json`
+    /// (`only_retrained`: just the hymns retrained this session). A retrained hymn's
+    /// earlier folder is first moved to `dir/_replaced/<hymn> <session>`, not deleted.
+    pub fn save_new(
+        &self,
+        dir: &Path,
+        sample_rate: u32,
+        session: &str,
+        only_retrained: bool,
+    ) -> Vec<PathBuf> {
         let mut written = Vec::new();
+        for title in &self.retrained {
+            let has_new = self
+                .map
+                .iter()
+                .any(|((t, _), ps)| t == title && ps.iter().any(|p| p.fresh));
+            let old = dir.join(safe_name(title));
+            if has_new && old.is_dir() {
+                let aside = dir.join("_replaced");
+                let _ = std::fs::create_dir_all(&aside);
+                let _ = std::fs::rename(
+                    &old,
+                    aside.join(safe_name(&format!("{} {session}", safe_name(title)))),
+                );
+            }
+        }
         for ((title, kind), passes) in &self.map {
+            if only_retrained && !self.retrained.contains(title) {
+                continue;
+            }
             for p in passes.iter().filter(|p| p.fresh) {
                 let folder = dir.join(safe_name(title));
                 let path = folder.join(format!("{}.json", safe_name(&p.group.to_lowercase())));
@@ -495,6 +544,11 @@ pub struct Engine {
     pub refs: Refs,
     last_status: f64,
     level_db: f32,
+    /// Training: relearn the live hymn from scratch (no following, no suggestions),
+    /// replacing its references. Ends by itself when another hymn goes live.
+    training: bool,
+    /// The hymn being trained (the first one live after training was turned on).
+    training_title: Option<String>,
 }
 
 impl Engine {
@@ -511,6 +565,27 @@ impl Engine {
             refs,
             last_status: f64::NEG_INFINITY,
             level_db: -120.0,
+            training: false,
+            training_title: None,
+        }
+    }
+
+    pub fn training(&self) -> bool {
+        self.training
+    }
+
+    /// Turn training on or off. On: the live hymn (or the next one) is learned again
+    /// from scratch and replaces its saved references; the current slide stops
+    /// following at once.
+    pub fn set_training(&mut self, on: bool) {
+        self.training = on;
+        self.training_title = None;
+        if on && let Some(o) = self.open.as_mut() {
+            self.training_title = Some(o.slide.title.clone());
+            o.followers.clear();
+            o.labels.clear();
+            o.ref_sounds.clear();
+            o.reference = None;
         }
     }
 
@@ -577,6 +652,7 @@ impl Engine {
             progress,
             confidence,
             suggested,
+            training: self.training,
         }
     }
 
@@ -662,8 +738,26 @@ impl Engine {
         }
         self.live = slide.clone();
         if let Some(s) = slide {
+            if self.training {
+                match &self.training_title {
+                    None => self.training_title = Some(s.title.clone()),
+                    Some(t) if *t != s.title => {
+                        events.push(Event::Note {
+                            t: self.now(),
+                            message: format!("training finished for {t}"),
+                        });
+                        self.training = false;
+                        self.training_title = None;
+                    }
+                    Some(_) => {}
+                }
+            }
             let kind = s.kind();
-            let passes = self.refs.get(&s.title, &kind);
+            let passes = if self.training {
+                Vec::new()
+            } else {
+                self.refs.get(&s.title, &kind)
+            };
             let mut followers = Vec::new();
             let mut labels = Vec::new();
             let mut ref_sounds = Vec::new();
@@ -700,8 +794,9 @@ impl Engine {
     fn close(&mut self, o: Open, end: f64, ended_by: &str, learnable: bool) -> Segment {
         let dur = end - o.start;
         let fresh = self.refs.learned_fresh(&o.slide);
+        let training = self.training;
         let learned = learnable
-            && !fresh
+            && (training || !fresh)
             && (LEARN_MIN_S..=LEARN_MAX_S).contains(&dur)
             && o.frames.iter().filter(|c| !is_silent(c)).count() as f64
                 >= LEARN_MIN_SOUND * o.frames.len() as f64;
@@ -727,6 +822,9 @@ impl Engine {
             learned,
         };
         if learned {
+            if training {
+                self.refs.retrain(&o.slide.title);
+            }
             self.refs.learn(&o.slide, o.frames);
         }
         seg

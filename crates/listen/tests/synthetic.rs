@@ -399,3 +399,81 @@ fn per_verse_references_learn_every_verse() {
     assert_eq!(segs[2].reference.as_deref(), Some("2 passes"));
     assert_eq!(e.refs.new_count(), 3);
 }
+
+fn feed(e: &mut Engine, s: &Song) -> Vec<Segment> {
+    for (t, sl) in &s.changes {
+        e.push_live(*t, sl.clone());
+    }
+    let mut events = Vec::new();
+    for chunk in s.audio.chunks(3000) {
+        events.extend(e.push_samples(chunk));
+    }
+    events
+        .into_iter()
+        .filter_map(|ev| match ev {
+            Event::Segment(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn training_relearns_a_hymn_and_sets_its_old_references_aside() {
+    let s = song(
+        &[
+            ("Verse 1", 0.75, 0),
+            ("Verse 2", 0.82, 0),
+            ("Verse 3", 0.70, 0),
+        ],
+        0.4,
+    );
+    let dir = std::env::temp_dir().join(format!("oplisten-train-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // A first run learns it and saves it.
+    let mut first = Engine::new(RATE, Refs::empty(true), Match::Notes);
+    feed(&mut first, &s);
+    assert_eq!(first.refs.save_new(&dir, RATE, "first", false).len(), 2);
+    // Next time, with training on: nothing is followed or suggested, every verse is
+    // learned again, and saving replaces the hymn's references.
+    let (refs, _) = Refs::load(&dir, RATE, true);
+    assert_eq!(refs.len(), 2);
+    let mut e = Engine::new(RATE, refs, Match::Notes);
+    e.set_training(true);
+    let segs = feed(&mut e, &s);
+    assert!(
+        segs.iter()
+            .all(|s| s.suggested.is_none() && s.reference.is_none())
+    );
+    assert!(segs[0].learned && segs[1].learned);
+    assert_eq!(e.refs.retrained(), vec!["Test Hymn".to_string()]);
+    assert_eq!(e.refs.len(), 2, "only this run's passes remain");
+    let saved = e.refs.save_new(&dir, RATE, "second", true);
+    assert_eq!(saved.len(), 2);
+    let aside = dir.join("_replaced").join("Test Hymn second");
+    assert!(
+        aside.join("verse 1.json").is_file(),
+        "old references kept aside"
+    );
+    let r: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("Test Hymn/verse 1.json")).unwrap())
+            .unwrap();
+    assert_eq!(r["source"], "second");
+    // Training ends by itself when another hymn goes live.
+    let t = e.now() + 0.1;
+    e.push_live(
+        t,
+        Some(LiveSlide {
+            id: "p2".into(),
+            title: "Other Hymn".into(),
+            group: "Verse 1".into(),
+            position: 1,
+            total: 2,
+            next: None,
+            next_known: true,
+            held: false,
+        }),
+    );
+    e.push_samples(&vec![0.0; 6000]);
+    assert!(!e.training());
+    let _ = std::fs::remove_dir_all(&dir);
+}

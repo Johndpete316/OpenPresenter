@@ -60,6 +60,8 @@ pub struct Status {
     pub level_db: f32,
     pub auto: bool,
     pub threshold: f32,
+    /// Relearning the live hymn (its saved references get replaced).
+    pub training: bool,
     /// The last suggestion: when, its confidence, and what became of it.
     pub suggested: Option<(Instant, f32, String)>,
 }
@@ -74,6 +76,7 @@ impl Status {
             level_db: -120.0,
             auto,
             threshold,
+            training: false,
             suggested: None,
         }
     }
@@ -86,6 +89,8 @@ pub struct Listener {
     auto: Arc<AtomicBool>,
     threshold: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
+    /// Lines for oplisten from the UI (training on/off).
+    commands: Sender<Value>,
 }
 
 impl Listener {
@@ -121,7 +126,9 @@ impl Listener {
         let auto = Arc::new(AtomicBool::new(auto_v));
         let threshold = Arc::new(AtomicU32::new(threshold_v.to_bits()));
         let stop = Arc::new(AtomicBool::new(false));
+        let (commands, commands_rx) = crossbeam_channel::bounded(8);
         let bridge = Bridge {
+            commands: commands_rx,
             exe,
             args,
             core,
@@ -148,7 +155,18 @@ impl Listener {
             auto,
             threshold,
             stop,
+            commands,
         }
+    }
+
+    /// Relearn the live hymn (or the next one): it isn't followed meanwhile, and its
+    /// saved references are replaced when listening stops. Ends by itself when
+    /// another hymn goes live.
+    pub fn set_training(&self, on: bool) {
+        let _ = self
+            .commands
+            .try_send(json!({ "type": "training", "on": on }));
+        set(&self.status, |s| s.training = on);
     }
 
     /// The latest status; the previous one if the bridge holds the lock right now.
@@ -219,6 +237,7 @@ fn args(s: &ListenSettings) -> Vec<String> {
 }
 
 struct Bridge {
+    commands: Receiver<Value>,
     exe: PathBuf,
     args: Vec<String>,
     core: CoreHandle,
@@ -303,6 +322,9 @@ impl Bridge {
             if self.stop.load(Ordering::SeqCst) {
                 break Ended::Stopped;
             }
+            for c in self.commands.try_iter() {
+                let _ = to_child.try_send(c);
+            }
             // Only the newest snapshot matters.
             if let Some(s) = self.snaps.try_iter().last() {
                 self.show = Some(s);
@@ -377,6 +399,7 @@ impl Bridge {
                 set(&self.status, |s| {
                     // Wake the UI only when the toolbar would change (whole percent).
                     let before = (
+                        s.training,
                         s.run.clone(),
                         s.phase.clone(),
                         s.group.clone(),
@@ -387,8 +410,10 @@ impl Bridge {
                     s.group = line["group"].as_str().unwrap_or_default().to_owned();
                     s.confidence = line["confidence"].as_f64().map(|v| v as f32);
                     s.level_db = line["level_db"].as_f64().unwrap_or(-120.0) as f32;
+                    s.training = line["training"].as_bool().unwrap_or(false);
                     changed = before
                         != (
+                            s.training,
                             s.run.clone(),
                             s.phase.clone(),
                             s.group.clone(),
@@ -706,6 +731,7 @@ mod tests {
 
     fn bridge(core: CoreHandle, show: Arc<ShowState>, auto: bool) -> Bridge {
         Bridge {
+            commands: crossbeam_channel::never(),
             exe: PathBuf::new(),
             args: Vec::new(),
             snaps: core.subscribe(None),

@@ -394,7 +394,7 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
     // thread so the loop never waits for the keyboard.
     let lines = interactive.then(stdin_lines);
     if interactive {
-        eprintln!("Type q + Enter (or press Ctrl+C) to stop.");
+        eprintln!("Type q + Enter (or press Ctrl+C) to stop, t + Enter to retrain the live hymn.");
     }
     let mut last_auto: Option<Instant> = None;
 
@@ -431,12 +431,39 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
                         message,
                     },
                 );
+            } else if line.eq_ignore_ascii_case("t") {
+                let on = !engine.training();
+                engine.set_training(on);
+                let message = format!(
+                    "training turned {} (relearns the live hymn, replacing its references)",
+                    if on { "ON" } else { "off" }
+                );
+                eprintln!("\n{}  {message}", clock(engine.now()));
+                write(
+                    &mut output,
+                    &Event::Note {
+                        t: engine.now(),
+                        message,
+                    },
+                );
             }
         }
         while let Ok(m) = live_rx.try_recv() {
             match m {
                 FromRemote::Live(t, s) => engine.push_live(t, s),
                 FromRemote::Stop => stop.store(true, Ordering::SeqCst),
+                FromRemote::Training(on) => {
+                    engine.set_training(on);
+                    let message = format!("training turned {}", if on { "ON" } else { "off" });
+                    eprintln!("\n{}  {message}", clock(engine.now()));
+                    write(
+                        &mut output,
+                        &Event::Note {
+                            t: engine.now(),
+                            message,
+                        },
+                    );
+                }
                 FromRemote::Note(message) => {
                     eprintln!("\n{message}");
                     write(
@@ -631,8 +658,12 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         Some(!(ans.eq_ignore_ascii_case("n") || ans.eq_ignore_ascii_case("no")))
     };
     let new_refs = engine.refs.new_count();
-    let save_refs = if a.discard_refs || new_refs == 0 {
+    let retrained = engine.refs.retrained();
+    let save_refs = if new_refs == 0 {
         false
+    } else if a.discard_refs {
+        // Training was asked for explicitly: keep what it relearned.
+        !retrained.is_empty()
     } else {
         ask(&format!(
             "Save the {new_refs} reference(s) learned in this run for next time? (Y/n):"
@@ -640,7 +671,16 @@ fn listen(mut a: ListenArgs) -> Result<(), String> {
         .unwrap_or(true)
     };
     if save_refs {
-        let saved = engine.refs.save_new(&refs_dir, rate, &session);
+        let saved = engine
+            .refs
+            .save_new(&refs_dir, rate, &session, a.discard_refs);
+        if !retrained.is_empty() {
+            eprintln!(
+                "Retrained: {} (earlier references moved to {})",
+                retrained.join(", "),
+                refs_dir.join("_replaced").display()
+            );
+        }
         eprintln!(
             "Saved {} reference(s) into {}",
             saved.len(),
@@ -727,6 +767,10 @@ enum PipeIn {
         message: String,
     },
     Stop,
+    /// Relearn the live hymn, replacing its references (see `Engine::set_training`).
+    Training {
+        on: bool,
+    },
 }
 
 /// Read OpenPresenter's lines until `stop`, the end of stdin, or an error; then stop.
@@ -746,6 +790,7 @@ fn pipe_in(
                 }
                 let m = match serde_json::from_str::<PipeIn>(&line) {
                     Ok(PipeIn::Stop) => break,
+                    Ok(PipeIn::Training { on }) => FromRemote::Training(on),
                     Ok(PipeIn::Live { slide }) => {
                         let t = captured.load(Ordering::Relaxed) as f64 / raw_rate;
                         FromRemote::Live(t, slide)
@@ -787,6 +832,8 @@ enum FromRemote {
     Advanced(AdvanceReq, bool, String),
     /// OpenPresenter said stop, or closed the pipe (pipe mode).
     Stop,
+    /// Training on/off (pipe mode, or t + Enter).
+    Training(bool),
 }
 
 /// Poll the remote until `stop`; handle advance requests as they come.
@@ -903,7 +950,7 @@ fn replay(a: &ReplayArgs) -> Result<(), String> {
             .session
             .file_name()
             .map_or_else(|| "replay".into(), |n| n.to_string_lossy().into_owned());
-        let saved = engine.refs.save_new(d, rate, &name);
+        let saved = engine.refs.save_new(d, rate, &name, false);
         println!("Saved {} reference(s) into {}", saved.len(), d.display());
     }
     let dir = output.dir().to_path_buf();

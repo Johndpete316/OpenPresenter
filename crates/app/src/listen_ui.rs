@@ -13,6 +13,7 @@ use crate::ui::{ListenAction, UiAction, UiState};
 const OFF: Color32 = Color32::from_rgb(110, 110, 116);
 const ON: Color32 = Color32::from_rgb(132, 96, 214);
 const TROUBLE: Color32 = Color32::from_rgb(214, 150, 40);
+const TRAINING: Color32 = Color32::from_rgb(46, 150, 120);
 /// How long the Listen button lights up after a suggestion.
 const PULSE: Duration = Duration::from_millis(1500);
 
@@ -65,6 +66,7 @@ pub fn toolbar(ui: &mut egui::Ui, st: &UiState, settings: &Settings, actions: &m
                 RunState::Failed(_) => ("Listen".to_owned(), TROUBLE),
                 RunState::Restarting(_) => ("Restarting".to_owned(), TROUBLE),
                 RunState::Starting => ("Starting".to_owned(), ON),
+                RunState::Running if s.training => ("Training".to_owned(), TRAINING),
                 RunState::Running => match (s.phase.as_str(), s.confidence) {
                     ("learning", _) => ("Learning".to_owned(), disc),
                     ("following", Some(c)) if settings.listen.show_confidence => (pct(c), disc),
@@ -111,6 +113,7 @@ fn popup(ui: &mut egui::Ui, s: Option<&Status>, settings: &Settings, actions: &m
         RunState::Running => {
             let what = match s.phase.as_str() {
                 "idle" => "Nothing live.".to_owned(),
+                "learning" if s.training => format!("{}: relearning.", s.group),
                 "learning" => format!("{}: learning (first time heard).", s.group),
                 "waiting" => format!("{}: waiting for the music.", s.group),
                 _ => match s.confidence {
@@ -143,6 +146,25 @@ fn popup(ui: &mut egui::Ui, s: Option<&Status>, settings: &Settings, actions: &m
         actions.push(UiAction::Listen(ListenAction::Auto(auto)));
     }
     threshold_slider(ui, settings, actions);
+    let mut train = s.training;
+    if ui
+        .checkbox(&mut train, "Retrain this song")
+        .on_hover_text(
+            "For a song it follows badly: it stops following and relearns this song's verses \
+             from scratch, then replaces what it had saved (the old ones are kept in \
+             references\\_replaced). Turns itself off when the next song goes live.",
+        )
+        .changed()
+    {
+        actions.push(UiAction::Listen(ListenAction::Training(train)));
+    }
+    if s.training {
+        ui.label(
+            RichText::new("Retraining: no suggestions or auto-advance until the next song.")
+                .small()
+                .color(TRAINING),
+        );
+    }
     let mut show = settings.listen.show_confidence;
     if ui
         .checkbox(&mut show, "Show confidence on the toolbar")

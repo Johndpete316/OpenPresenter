@@ -99,6 +99,8 @@ pub enum ListenAction {
     Start,
     Stop,
     Auto(bool),
+    /// Relearn the live hymn, replacing its saved references.
+    Training(bool),
     /// New settings (saved; the threshold applies at once, the rest on next start).
     Settings(Box<opcore::ListenSettings>),
     /// Pick the folder for recordings and references.

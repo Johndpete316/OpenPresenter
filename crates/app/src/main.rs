@@ -1337,6 +1337,12 @@ impl App {
                     tracing::info!(on, "audio follow: auto-advance");
                 }
             }
+            ui::ListenAction::Training(on) => {
+                if let Some(l) = &self.listen {
+                    l.set_training(on);
+                    tracing::info!(on, "audio follow: training");
+                }
+            }
             ui::ListenAction::Settings(new) => {
                 if let Some(l) = &self.listen {
                     l.set_threshold(new.threshold);
