@@ -90,6 +90,21 @@ pub enum UiAction {
     SetEsvEnabled(bool),
     /// Theme (UUID) for scripture slides; `None` = plain.
     SetEsvTheme(Option<String>),
+    /// Audio follow (oplisten).
+    Listen(ListenAction),
+}
+
+/// Audio follow: start/stop listening, auto-advance, its settings.
+pub enum ListenAction {
+    Start,
+    Stop,
+    Auto(bool),
+    /// Relearn the live hymn, replacing its saved references.
+    Training(bool),
+    /// New settings (saved; the threshold applies at once, the rest on next start).
+    Settings(Box<opcore::ListenSettings>),
+    /// Pick the folder for recordings and references.
+    ChooseFolder,
 }
 
 /// Phone remote status shown in the UI (refreshed by the app each frame).
@@ -152,6 +167,7 @@ pub enum SettingsTab {
     Keys,
     Stage,
     Integrations,
+    Listen,
     Log,
 }
 
@@ -183,6 +199,10 @@ pub struct UiState {
     /// Playlist that library double-click / + adds to (the last one used).
     pub target_playlist: usize,
     pub remote: RemoteStatus,
+    /// Audio follow's status while listening (refreshed by the app each frame).
+    pub listen: Option<crate::listen::Status>,
+    /// Audio inputs for Settings → Audio follow (listed in the background).
+    pub listen_devices: crate::listen::SharedDevices,
     pub edit: crate::editor::EditState,
     /// Editor canvas renderer (`None` if it couldn't start).
     pub canvas: Option<crate::canvas::CanvasRenderer>,
@@ -732,6 +752,9 @@ fn toolbar(
                         st.settings_open = !st.settings_open;
                     }
                     remote_button(ui, st, settings, actions);
+                    if settings.listen.enabled {
+                        crate::listen_ui::toolbar(ui, st, settings, actions);
+                    }
                     display_button(ui, st, show, settings, actions);
                     let on = show.output_enabled;
                     let out = tool_button(
@@ -2378,6 +2401,7 @@ fn settings_window(
                     (SettingsTab::Keys, "Keys"),
                     (SettingsTab::Stage, "Stage"),
                     (SettingsTab::Integrations, "Integrations"),
+                    (SettingsTab::Listen, "Audio follow"),
                     (SettingsTab::Log, "Log"),
                 ] {
                     ui.selectable_value(&mut st.settings_tab, tab, name);
@@ -2395,6 +2419,11 @@ fn settings_window(
                 }
                 SettingsTab::Integrations => {
                     crate::editor::scripture::settings(ui, st, settings, actions);
+                }
+                SettingsTab::Listen => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        crate::listen_ui::settings(ui, st, settings, actions);
+                    });
                 }
                 SettingsTab::Log => {
                     st.mark_seen(show);
@@ -2800,6 +2829,7 @@ fn settings_keys(ui: &mut egui::Ui, st: &UiState, settings: &Settings) {
                 ("Clear All", &k.clear_all),
                 ("Freeze", &k.freeze),
                 ("Blank", &k.blank),
+                ("Audio follow: Auto on/off", &k.listen_auto),
             ] {
                 ui.label(name);
                 ui.label(list.join(", "));

@@ -13,13 +13,13 @@ releases (like `deps-libmpv-…`) marked not-latest. The installer runs with `/S
 reopens the program via the `WizardSilent` entry in `packaging/openpresenter.iss`.
 
 Signing uses **Azure Artifact Signing** (formerly Trusted Signing). It signs `openpresenter.exe`,
-`pp6tool.exe`, `libmpv-2.dll`, the installer and the uninstaller. Microsoft's certificates are
+`pp6tool.exe`, `oplisten.exe`, `libmpv-2.dll`, the installer and the uninstaller. Microsoft's certificates are
 trusted by Windows, so Smart App Control and SmartScreen accept the files. Signing is off until
 the repository variable `SIGNING_ENABLED` is `true`; until then the workflow builds the same
 unsigned installer as `packaging/build-installer.sh`.
 
 Cost: GitHub-hosted runners are free for public repositories. Artifact Signing Basic is
-$9.99/month (5,000 signatures; each build uses 5).
+$9.99/month (5,000 signatures; each build uses 6).
 
 ## One-time setup
 

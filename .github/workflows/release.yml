@@ -1,6 +1,6 @@
 # Windows installer for every push to main that passes CI.
 #
-# - Builds openpresenter.exe + pp6tool.exe natively on a Windows runner and packs them
+# - Builds openpresenter.exe + pp6tool.exe + oplisten.exe natively on a Windows runner and packs them
 #   with Inno Setup (preinstalled on the runner image).
 # - Signs everything with Azure Artifact Signing when the repository variable
 #   SIGNING_ENABLED is 'true' (exes, libmpv-2.dll, the installer and its uninstaller).
@@ -71,13 +71,13 @@ jobs:
           if ($h -ne $env:MPV_SHA256) { throw "libmpv-2.dll hash mismatch: $h" }
 
       - name: Build
-        run: cargo build --release --locked -p app -p pp6tool
+        run: cargo build --release --locked -p app -p pp6tool -p listen
 
       - name: Stage
         run: |
           $stage = 'target/installer/stage'
           New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item target/release/openpresenter.exe, target/release/pp6tool.exe, packaging/vendor/libmpv-2.dll, packaging/THIRD-PARTY.txt $stage
+          Copy-Item target/release/openpresenter.exe, target/release/pp6tool.exe, target/release/oplisten.exe, packaging/vendor/libmpv-2.dll, packaging/THIRD-PARTY.txt $stage
           # CRLF so Notepad and the installer's licence page show it properly.
           (Get-Content LICENSE) -join "`r`n" | Set-Content -NoNewline -Encoding UTF8 "$stage/LICENSE.txt"
 
@@ -107,7 +107,7 @@ jobs:
           OP_SIGN_PROFILE: ${{ vars.SIGNING_PROFILE }}
         run: |
           $s = 'target/installer/stage'
-          ./packaging/sign.ps1 "$s/openpresenter.exe" "$s/pp6tool.exe" "$s/libmpv-2.dll"
+          ./packaging/sign.ps1 "$s/openpresenter.exe" "$s/pp6tool.exe" "$s/oplisten.exe" "$s/libmpv-2.dll"
 
       - name: Installer
         env:
